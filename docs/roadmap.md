@@ -37,18 +37,18 @@ Complete slices strictly in order (**Slice 0 → Slice 6**):
 - [x] Stub `xtask` (`check-deps`, `check-safety`, `check-elf`, `check-aarch64`)
 
 ### Slice 1 — Layer 0 (`base/*`)
-- [ ] `dos-abi` (`DosStatus` incl. `DOS_ERR_BUFFER_TOO_SMALL`, syscall IDs, `PT_NOTE` tags incl. `MT_KIND_KRNL = 0x4D54_0004` **25A**, `DOS_CAP_*` **16A**, `DOS_BIND_CREATE`, `DOS_WAIT_PRIVATE`/`SHARED` **18A**, flags)
-- [ ] `dos-boot-abi` (`base/bootabi` **30B**: `#![forbid(unsafe_code)]`, `BootInfo` = `176` B, `BootFramebuffer` = `48` B w/ `red`/`green`/`blue`/`reserved` masks, `BootMemoryRegion`, `MTDB` v1 structs)
-- [ ] `dos-proto` (7-byte LE codec, `Qid`, length-prefixed `Stat` min `37` B without duplicate `kind`, `ReqCtx { client, tag }` **20A**, `Server` trait, `MAX_MSIZE`, `Tflush`/`Twalk`/`Tcreate`/`Tremove`/`Twrite` `APPEND` rules, `Twstat` sentinels + round-trip & malformed-input unit tests)
-- [ ] `dos-rtl` (phdr-only `elf64` 10-point validator: `p_vaddr + p_memsz` overflow, non-overlapping `PT_LOAD`, `DT_RELA` only, `e_entry` in `RX`, `PT_DYNAMIC`/`PT_NOTE` bounds, `namesz = 7`, exact `MT_KIND_*`, packed unaligned LE `entry_offset`; plus `#![forbid(unsafe_code)]` `dos_rtl::fdt` scanner **31A** + malformed-input unit tests)
-- [ ] `dos-ring` (zero deps **33A**, lock-free SPSC/MPSC rings, single-snapshot atomic index reads before masking + `SAFETY.md`)
-- [ ] `dos-kdrv-abi` (`#[repr(C)]` `HostApi` v1 with IPC, PCI config R/W, `unmap_mmio`/`dealloc_dma`, DMA align/mask/sync, scoped port I/O **22B**, time, sleep/yield; `DriverVtable` w/ `on_flush` & `on_reply`; `Irql::Passive` contract; `KDRV_ABI_VERSION = 1` **21A**)
+- [x] `dos-abi` (`DosStatus` incl. `DOS_ERR_BUFFER_TOO_SMALL`, syscall IDs, `PT_NOTE` tags incl. `MT_KIND_KRNL = 0x4D54_0004` **25A**, `DOS_CAP_*` **16A**, `DOS_BIND_CREATE`, `DOS_WAIT_PRIVATE`/`SHARED` **18A**, flags)
+- [x] `dos-boot-abi` (`base/bootabi` **30B**: `#![forbid(unsafe_code)]`, `BootInfo` = `176` B, `BootFramebuffer` = `48` B w/ `red`/`green`/`blue`/`reserved` masks, `BootMemoryRegion`, `MTDB` v1 structs)
+- [x] `dos-proto` (7-byte LE codec, `Qid`, length-prefixed `Stat` min `37` B without duplicate `kind`, `ReqCtx { client, tag }` **20A**, `Server` trait, `MAX_MSIZE`, `Tflush`/`Twalk`/`Tcreate`/`Tremove`/`Twrite` `APPEND` rules, `Twstat` sentinels + round-trip & malformed-input unit tests)
+- [x] `dos-rtl` (phdr-only `elf64` 10-point validator: `p_vaddr + p_memsz` overflow, non-overlapping `PT_LOAD`, `DT_RELA` only, `e_entry` in `RX`, `PT_DYNAMIC`/`PT_NOTE` bounds, `namesz = 7`, exact `MT_KIND_*`, packed unaligned LE `entry_offset`; plus `#![forbid(unsafe_code)]` `dos_rtl::fdt` scanner **31A** + malformed-input unit tests)
+- [x] `dos-ring` (zero deps **33A**, lock-free SPSC/MPSC rings, single-snapshot atomic index reads before masking + `SAFETY.md`)
+- [x] `dos-kdrv-abi` (`#[repr(C)]` `HostApi` v1 with IPC, PCI config R/W, `unmap_mmio`/`dealloc_dma`, DMA align/mask/sync, scoped port I/O **22B**, time, sleep/yield; `DriverVtable` w/ `on_flush` & `on_reply`; `Irql::Passive` contract; `KDRV_ABI_VERSION = 1` **21A**)
 
 ### Slice 2 — `dos-hal` & UEFI Boot
-- [ ] `dos-hal` traits (object-safe `HalCpuCore` + static `HalCpu` w/ `set_user_tp` and `copy_from_user`/`copy_to_user` enforcing lower-half VA bounds, nested SMAP/PAN & fault-fixup; `HalPlatform` w/ `EarlyConsole::try_read_byte` **22B**; `HalFirmware` consuming `dos-boot-abi`)
-- [ ] `dos-hal-amd64` (paging, `CR3`, `FS.base`, SMAP/fixup, port I/O, syscall trap), `dos-hal-vm` (`COM1` TX/RX ring **22B**), and `dos-hal-acpi` (RSDP + MADT ISO overrides routing ISA IRQ 1 **22B**)
-- [ ] Compile-check stubs for `dos-hal-aarch64` and `dos-hal-dt` (consuming `dos_rtl::fdt` **31A**)
-- [ ] `boot/vid` (`Rgbx8888`, `Bgrx8888`, `Bitmask` w/ masks, checked blitting, RAM shadow / clear-and-wrap scroll) and `boot/efi` (`bootx64.efi`, `bootaa64.efi` w/ EL2→EL1h drop & `dos_rtl::fdt` UART discovery; validates `MT_KIND_KRNL` **25A** & `MTDB` UTF-8/no-dups; RAM-only HHDM + separate MMIO map; 128/256 KiB boot stack; `GetMemoryMap` retry loop resetting `map_size`, `desc_size` stepping, `EfiLoaderData` split) booting QEMU/OVMF to serial `"MT-DOS boot ok"`
+- [x] `dos-hal` traits (object-safe `HalCpuCore` + static `HalCpu` w/ `set_user_tp` and `copy_from_user`/`copy_to_user` enforcing lower-half VA bounds, nested SMAP/PAN & fault-fixup; `HalPlatform` w/ `EarlyConsole::try_read_byte` **22B**; `HalFirmware` consuming `dos-boot-abi`)
+- [x] `dos-hal-amd64` (paging, `CR3`, `FS.base`, SMAP/fixup, port I/O, syscall trap), `dos-hal-vm` (`COM1` TX/RX ring **22B**), and `dos-hal-acpi` (RSDP + MADT ISO overrides routing ISA IRQ 1 **22B**)
+- [x] Compile-check stubs for `dos-hal-aarch64` and `dos-hal-dt` (consuming `dos_rtl::fdt` **31A**)
+- [x] `boot/vid` (`Rgbx8888`, `Bgrx8888`, `Bitmask` w/ masks, checked blitting, RAM shadow / clear-and-wrap scroll) and `boot/efi` (`bootx64.efi`, `bootaa64.efi` w/ EL2→EL1h drop & `dos_rtl::fdt` UART discovery; validates `MT_KIND_KRNL` **25A** & `MTDB` UTF-8/no-dups; RAM-only HHDM + separate MMIO map; 128/256 KiB boot stack; `GetMemoryMap` retry loop resetting `map_size`, `desc_size` stepping, `EfiLoaderData` split) booting QEMU/OVMF to serial `"MT-DOS boot ok"`
 
 ### Slice 3 — Kernel Core (Layers 1–2)
 - [ ] `dos-ke` (static/intrusive Phase 0 init, `PerCpu`, `Irql`, global lock-rank table `10`–`255` + debug assertions, scheduler, DPCs, 4-byte-aligned `DOS_WAIT_PRIVATE` futexes **18A**, per-thread completion rings w/ submit slot reservation **17A**, `PageFaultHandler` / `SyscallHandler`)

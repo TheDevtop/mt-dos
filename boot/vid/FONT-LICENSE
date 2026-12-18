@@ -1,0 +1,11 @@
+Bm437_IBM_PGC.FON and the glyph data derived from it (src/font.bin) are not
+covered by the Mozilla Public License.
+
+Font: "Bm437 IBM PGC", from The Ultimate Oldschool PC Font Pack by VileR
+(https://int10h.org/oldschool-pc-fonts/), FON conversion 2020.
+
+License: Creative Commons Attribution-ShareAlike 4.0 International
+(CC BY-SA 4.0), https://creativecommons.org/licenses/by-sa/4.0/
+
+src/font.bin is an adaptation: the same glyphs re-encoded as a raw 8x16
+bitmap table by `cargo xtask font`. It is distributed under the same license.

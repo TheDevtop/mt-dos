@@ -1,12 +1,52 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+//! doskrnl.exe. Until the kernel proper exists (Slice 4) this is a stub
+//! that proves the boot hand-off and exercises the amd64 HAL.
+
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![deny(clippy::missing_safety_doc)]
 #![no_main]
 
+#[cfg(target_arch = "x86_64")]
+mod stub;
+
+use dos_abi::MT_KIND_KRNL;
+use dos_boot_abi::{BOOT_ABI_VERSION, BootInfo};
+
+#[repr(C, align(4))]
+struct MtNote {
+    namesz: u32,
+    descsz: u32,
+    kind: u32,
+    name: [u8; 8],
+    desc: [u32; 2],
+}
+
+#[unsafe(link_section = ".mtnote")]
+#[used]
+static NOTE: MtNote = MtNote { namesz: 7, descsz: 8, kind: MT_KIND_KRNL, name: *b"MT-DOS\0\0", desc: [BOOT_ABI_VERSION, 0] };
+
+#[unsafe(no_mangle)]
+extern "C" fn _start(info: &'static BootInfo) -> ! {
+    #[cfg(target_arch = "x86_64")]
+    stub::run(info);
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = info;
+    halt()
+}
+
+fn halt() -> ! {
+    loop {
+        #[cfg(target_arch = "x86_64")]
+        dos_hal::HalCpuCore::halt(&dos_hal_amd64::CPU);
+        #[cfg(target_arch = "aarch64")]
+        dos_hal_aarch64::halt();
+    }
+}
+
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
-    loop {}
+    halt()
 }

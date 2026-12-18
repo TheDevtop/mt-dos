@@ -158,7 +158,7 @@ A single GPT FAT32 partition serves as both the UEFI ESP and `C:\` in M1/M2 (giv
      * `EfiACPIReclaimMemory` -> `FirmwareData`
      * `EfiACPIMemoryNVS`, `EfiRuntimeServicesCode`, `EfiRuntimeServicesData` -> `FirmwareRuntime`
      * `EfiMemoryMappedIO`, `EfiMemoryMappedIOPortSpace`, `EfiUnusableMemory`, `EfiPalCode` -> `Reserved`
-     * `EfiLoaderData` -> split explicitly to tag exact sub-ranges as `BootBundle`, `KernelImage`, `PageTables`, and `FirmwareData` (`BootInfo`, normalized memmap, DTB copy if needed); remainder becomes `BootReclaimable`.
+     * `EfiLoaderData` -> split explicitly to tag exact sub-ranges as `BootBundle`, `KernelImage` (kernel span **and the boot stack**, so Phase 0 cannot reclaim the stack it runs on), `PageTables`, and `FirmwareData` (`BootInfo`, normalized memmap, DTB copy if needed); remainder becomes `BootReclaimable`.
    * Build fresh higher-half page tables mapping:
      * `doskrnl.exe` `PT_LOAD` segments with strict $\text{W} \oplus \text{X}$ (`RX`, `R`, `RW`) and unmapped guard pages.
      * Higher-half direct map (`HHDM`) covering **RAM only** (Normal Write-Back cacheable).
@@ -174,7 +174,7 @@ A single GPT FAT32 partition serves as both the UEFI ESP and `C:\` in M1/M2 (giv
 
 * **Pixel Formats:** Supports `Rgbx8888`, `Bgrx8888`, and 32-bpp `Bitmask` (recording `red_mask`, `green_mask`, `blue_mask`, `reserved_mask` into `BootFramebuffer`). Rejects non-32-bpp modes and `PixelBltOnly` gracefully, falling back to serial.
 * **Checked Blitting:** Computes every byte offset via `(y * stride_pixels + x) * 4` using checked arithmetic against `fb_size`.
-* **Embedded Font & Scrolling:** Compact 8$\times$16 bitmap font compiled into `.rodata` (no heap). Uses **clear-and-wrap** or a **RAM shadow text buffer** for scrolling—never reads back from WC/UC MMIO framebuffer memory during row-copy scrolling.
+* **Embedded Font & Scrolling:** Compact 8$\times$16 bitmap font compiled into `.rodata` (no heap): CP437 glyphs from VileR's "Bm437 IBM PGC" (CC BY-SA 4.0, see `boot/vid/FONT-LICENSE`), converted by `cargo xtask font`. Uses **clear-and-wrap** or a **RAM shadow text buffer** for scrolling—never reads back from WC/UC MMIO framebuffer memory during row-copy scrolling.
 * **Dual Output & Fatal Screen:** Mirrors diagnostics simultaneously to serial/UART and GOP; renders a high-contrast banner showing error step and hex status code on failure.
 
 ---
@@ -282,6 +282,7 @@ pub struct BootInfo { // 176 bytes, 8-byte aligned, zero implicit padding
 Uncompressed little-endian archive packed by `xtask`:
 * **`BootBundleHeader` (`#[repr(C)]`, 32 bytes):** `magic: [u8; 4]` = `b"MTDB"`, `version: u32` = `1`, `entry_count: u32`, `header_bytes: u32` (`32 + entry_count * 88`, checked math), `total_bytes: u64`, `reserved: u64` = `0`.
 * **`BootBundleEntry` (`#[repr(C)]`, 88 bytes):** `kind: u32` (`1 = SysDriver`, `2 = Dll`, `3 = Exe`, `4 = Blob`), `flags: u32` (bit 0 = boot-critical), `offset: u64` (4 KiB aligned), `size: u64` (`> 0`), `name_len: u16` (`1..=62`), `name: [u8; 62]` (UTF-8, zero-padded, no `\`, `/`, `\0`).
+* **Parser:** `dos_boot_abi::Bundle::parse` (safe, shared by `boot/efi` and the kernel's Phase 1 loader).
 * **Validation:** `offset >= header_bytes`, `offset % 4096 == 0`, checked `offset + size <= total_bytes`, no overlapping ranges, valid UTF-8 names, **no duplicate names**.
 
 ---

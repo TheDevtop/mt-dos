@@ -10,3 +10,14 @@ test = false
 bench = false
 
 [dependencies]
+dos-abi = { path = "../../base/abi" }
+dos-boot-abi = { path = "../../base/bootabi" }
+dos-hal = { path = "../hal/core" }
+dos-hal-acpi = { path = "../hal/fw/acpi" }
+dos-hal-vm = { path = "../hal/plat/vm" }
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+dos-hal-amd64 = { path = "../hal/cpu/amd64" }
+
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+dos-hal-aarch64 = { path = "../hal/cpu/aarch64" }

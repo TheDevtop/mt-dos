@@ -5,6 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod font;
+mod image;
+
 const BASE: &[&str] = &[
     "dos-abi",
     "dos-boot-abi",
@@ -167,12 +170,16 @@ fn main() -> ExitCode {
             errs.extend(checklegal(&root));
             errs
         }
-        "check-elf" | "check-aarch64" => {
+        "font" => font::run(&root).err().into_iter().collect(),
+        "build" => image::build(&root).err().into_iter().collect(),
+        "test-qemu" => image::test_qemu(&root).err().into_iter().collect(),
+        "check-aarch64" => image::check_aarch64(&root).err().into_iter().collect(),
+        "check-elf" => {
             println!("{cmd}: nothing to check yet");
             return ExitCode::SUCCESS;
         }
         _ => {
-            eprintln!("usage: cargo xtask check-deps|check-safety|check-elf|check-aarch64");
+            eprintln!("usage: cargo xtask check-deps|check-safety|check-elf|check-aarch64|build|test-qemu|font");
             return ExitCode::from(2);
         }
     };

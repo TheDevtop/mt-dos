@@ -175,7 +175,7 @@ pub trait HalCpu: HalCpuCore {
 * Provides IRQL-gated **non-paged** and **paged** kernel pools.
 * Allocates contiguous **DMA** buffers honoring `align`, `max_phys` (`DmaConstraints`), and cache maintenance (`clean_dcache_range` / `inv_dcache_range` for non-coherent ARM in M2, **21A**).
 * Provides **kernel bounce buffers** for in-flight async I/O (**17A**) so `DosUnmapView`/`DosProtectView` during an async read/write never causes kernel use-after-unmap.
-* Implements `dos-ke::PageFaultHandler`. Exact virtual base addresses (`kernel_virt_base`, `hhdm_offset`, separate MMIO window, `sys-*.sys` driver window) live strictly in `doskrnl/hal/cpu/*`.
+* Implements `dos-ke::PageFaultHandler`. The boot-time virtual layout (`KERNEL_VIRT_BASE`, `HHDM_BASE`, `MMIO_BASE` with MMIO at `MMIO_BASE + phys`, `BOOT_STACK_TOP`) is shared with the bootloader and lives in `dos-boot-abi`; any further kernel windows (e.g. the `sys-*.sys` driver window) live in `doskrnl/hal/cpu/*`.
 
 ---
 

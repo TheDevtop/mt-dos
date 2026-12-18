@@ -17,10 +17,19 @@ version = "0.1.0"
 [[package]]
 name = "dos-boot-efi"
 version = "0.1.0"
+dependencies = [
+ "dos-abi",
+ "dos-boot-abi",
+ "dos-boot-vid",
+ "dos-rtl",
+]
 
 [[package]]
 name = "dos-boot-vid"
 version = "0.1.0"
+dependencies = [
+ "dos-boot-abi",
+]
 
 [[package]]
 name = "dos-dll"
@@ -41,10 +50,23 @@ version = "0.1.0"
 [[package]]
 name = "dos-exec"
 version = "0.1.0"
+dependencies = [
+ "dos-abi",
+ "dos-boot-abi",
+ "dos-hal",
+ "dos-hal-aarch64",
+ "dos-hal-acpi",
+ "dos-hal-amd64",
+ "dos-hal-vm",
+]
 
 [[package]]
 name = "dos-hal"
 version = "0.1.0"
+dependencies = [
+ "dos-abi",
+ "dos-boot-abi",
+]
 
 [[package]]
 name = "dos-hal-aarch64"
@@ -53,22 +75,43 @@ version = "0.1.0"
 [[package]]
 name = "dos-hal-acpi"
 version = "0.1.0"
+dependencies = [
+ "dos-abi",
+ "dos-hal",
+]
 
 [[package]]
 name = "dos-hal-amd64"
 version = "0.1.0"
+dependencies = [
+ "dos-abi",
+ "dos-hal",
+]
 
 [[package]]
 name = "dos-hal-dt"
 version = "0.1.0"
+dependencies = [
+ "dos-abi",
+ "dos-boot-abi",
+ "dos-rtl",
+]
 
 [[package]]
 name = "dos-hal-vm"
 version = "0.1.0"
+dependencies = [
+ "dos-abi",
+ "dos-boot-abi",
+ "dos-hal",
+]
 
 [[package]]
 name = "dos-kdrv-abi"
 version = "0.1.0"
+dependencies = [
+ "dos-abi",
+]
 
 [[package]]
 name = "dos-kdrv-loader"
@@ -101,6 +144,9 @@ version = "0.1.0"
 [[package]]
 name = "dos-proto"
 version = "0.1.0"
+dependencies = [
+ "dos-abi",
+]
 
 [[package]]
 name = "dos-ps"
@@ -113,6 +159,9 @@ version = "0.1.0"
 [[package]]
 name = "dos-rtl"
 version = "0.1.0"
+dependencies = [
+ "dos-abi",
+]
 
 [[package]]
 name = "dos-srv-dev"

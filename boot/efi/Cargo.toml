@@ -10,3 +10,7 @@ test = false
 bench = false
 
 [dependencies]
+dos-abi = { path = "../../base/abi" }
+dos-boot-abi = { path = "../../base/bootabi" }
+dos-boot-vid = { path = "../vid" }
+dos-rtl = { path = "../../base/rtl" }

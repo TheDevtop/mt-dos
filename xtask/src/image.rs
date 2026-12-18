@@ -1,0 +1,281 @@
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Builds the boot artifacts, packs boot.bnd, writes the GPT + FAT32 disk
+//! image, and boots it under QEMU/OVMF.
+
+use std::env;
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const BUILD_STD: [&str; 2] = ["-Zbuild-std=core,compiler_builtins", "-Zbuild-std-features=compiler-builtins-mem"];
+const SECTOR: usize = 512;
+const PART_KIB: usize = 48 * 1024;
+const PART_LBA: usize = 2048;
+
+fn run(cmd: &mut Command) -> Result<(), String> {
+    let st = cmd.status().map_err(|e| format!("{:?}: {e}", cmd.get_program()))?;
+    if !st.success() {
+        return Err(format!("{:?} failed: {st}", cmd.get_program()));
+    }
+    Ok(())
+}
+
+fn cargo(dir: &Path) -> Command {
+    let mut c = Command::new(env::var("CARGO").unwrap_or("cargo".into()));
+    c.current_dir(dir);
+    c
+}
+
+/// Builds one package for an mtdos target, linked with the given script.
+pub fn build_elf(root: &Path, ws: &Path, arch: &str, pkg: &str, script: &str, kind: &str) -> Result<(), String> {
+    let spec = root.join(format!("tgt/{arch}-unknown-mtdos.json"));
+    let ld = format!("-Clink-arg=-T{}", root.join("tgt").join(script).display());
+    let mut c = cargo(ws);
+    c.args(["rustc", "-q", "-Zjson-target-spec"]).args(BUILD_STD).arg("--target").arg(&spec);
+    c.args(["-p", pkg, kind, "--", &ld]);
+    run(&mut c)
+}
+
+pub fn build_efi(root: &Path, triple: &str) -> Result<(), String> {
+    let mut c = cargo(root);
+    c.args(["build", "-q"]).args(BUILD_STD).args(["--target", triple, "-p", "dos-boot-efi"]);
+    run(&mut c)
+}
+
+/// MTDB v1: header, entries, then 4 KiB-aligned payloads.
+fn pack(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let hdr = 32 + 88 * files.len();
+    let mut off = hdr.next_multiple_of(4096);
+    let mut b = vec![0u8; off];
+    b[0..4].copy_from_slice(b"MTDB");
+    b[4..8].copy_from_slice(&1u32.to_le_bytes());
+    b[8..12].copy_from_slice(&(files.len() as u32).to_le_bytes());
+    b[12..16].copy_from_slice(&(hdr as u32).to_le_bytes());
+    for (i, (name, data)) in files.iter().enumerate() {
+        let e = 32 + 88 * i;
+        b[e..e + 4].copy_from_slice(&1u32.to_le_bytes()); // SysDriver
+        b[e + 4..e + 8].copy_from_slice(&1u32.to_le_bytes()); // boot-critical
+        b[e + 8..e + 16].copy_from_slice(&(off as u64).to_le_bytes());
+        b[e + 16..e + 24].copy_from_slice(&(data.len() as u64).to_le_bytes());
+        b[e + 24..e + 26].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        b[e + 26..e + 26 + name.len()].copy_from_slice(name.as_bytes());
+        b.resize(off, 0);
+        b.extend_from_slice(data);
+        off = b.len().next_multiple_of(4096);
+    }
+    let total = b.len() as u64;
+    b[16..24].copy_from_slice(&total.to_le_bytes());
+    b
+}
+
+fn crc32(b: &[u8]) -> u32 {
+    let mut c = !0u32;
+    for &x in b {
+        c ^= x as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 };
+        }
+    }
+    !c
+}
+
+// GUIDs as stored on disk (first three fields little-endian).
+const ESP_TYPE: [u8; 16] = [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B];
+const DISK_GUID: [u8; 16] = *b"MT-DOS disk guid";
+const PART_GUID: [u8; 16] = *b"MT-DOS part guid";
+
+fn gpt_header(total: usize, mine: usize, other: usize, entries_lba: usize, entries_crc: u32) -> [u8; 92] {
+    let mut h = [0u8; 92];
+    h[0..8].copy_from_slice(b"EFI PART");
+    h[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+    h[12..16].copy_from_slice(&92u32.to_le_bytes());
+    h[24..32].copy_from_slice(&(mine as u64).to_le_bytes());
+    h[32..40].copy_from_slice(&(other as u64).to_le_bytes());
+    h[40..48].copy_from_slice(&34u64.to_le_bytes());
+    h[48..56].copy_from_slice(&((total - 34) as u64).to_le_bytes());
+    h[56..72].copy_from_slice(&DISK_GUID);
+    h[72..80].copy_from_slice(&(entries_lba as u64).to_le_bytes());
+    h[80..84].copy_from_slice(&128u32.to_le_bytes());
+    h[84..88].copy_from_slice(&128u32.to_le_bytes());
+    h[88..92].copy_from_slice(&entries_crc.to_le_bytes());
+    let crc = crc32(&h);
+    h[16..20].copy_from_slice(&crc.to_le_bytes());
+    h
+}
+
+/// One GPT disk whose single partition is both the ESP and C:\.
+fn disk(part: &[u8]) -> Vec<u8> {
+    let psec = part.len() / SECTOR;
+    let total = PART_LBA + psec + 2048;
+    let mut d = vec![0u8; total * SECTOR];
+
+    let m = &mut d[446..462];
+    m[1..4].copy_from_slice(&[0x00, 0x02, 0x00]);
+    m[4] = 0xEE;
+    m[5..8].copy_from_slice(&[0xFF, 0xFF, 0xFF]);
+    m[8..12].copy_from_slice(&1u32.to_le_bytes());
+    m[12..16].copy_from_slice(&((total - 1).min(u32::MAX as usize) as u32).to_le_bytes());
+    d[510] = 0x55;
+    d[511] = 0xAA;
+
+    let mut entries = vec![0u8; 128 * 128];
+    let e = &mut entries[..128];
+    e[0..16].copy_from_slice(&ESP_TYPE);
+    e[16..32].copy_from_slice(&PART_GUID);
+    e[32..40].copy_from_slice(&(PART_LBA as u64).to_le_bytes());
+    e[40..48].copy_from_slice(&((PART_LBA + psec - 1) as u64).to_le_bytes());
+    for (i, c) in "MT-DOS".encode_utf16().enumerate() {
+        e[56 + 2 * i..58 + 2 * i].copy_from_slice(&c.to_le_bytes());
+    }
+    let ecrc = crc32(&entries);
+    let backup_entries = total - 33;
+    d[2 * SECTOR..2 * SECTOR + entries.len()].copy_from_slice(&entries);
+    d[backup_entries * SECTOR..backup_entries * SECTOR + entries.len()].copy_from_slice(&entries);
+    d[SECTOR..SECTOR + 92].copy_from_slice(&gpt_header(total, 1, total - 1, 2, ecrc));
+    let last = (total - 1) * SECTOR;
+    d[last..last + 92].copy_from_slice(&gpt_header(total, total - 1, 1, backup_entries, ecrc));
+    d[PART_LBA * SECTOR..PART_LBA * SECTOR + part.len()].copy_from_slice(part);
+    d
+}
+
+fn read(p: &Path) -> Result<Vec<u8>, String> {
+    fs::read(p).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// Builds everything for amd64 and returns the disk image path.
+pub fn build(root: &Path) -> Result<PathBuf, String> {
+    let drv = root.join("drv");
+    build_efi(root, "x86_64-unknown-uefi")?;
+    build_elf(root, root, "amd64", "dos-exec", "krnl.ld", "--bins")?;
+    for p in ["sys-virtio-blk", "sys-fat"] {
+        build_elf(root, &drv, "amd64", p, "sys.ld", "--lib")?;
+    }
+
+    let out = root.join("target/mtdos-amd64");
+    fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let dd = drv.join("target/amd64-unknown-mtdos/debug");
+    let bnd = pack(&[
+        ("sys-virtio-blk.sys", read(&dd.join("libsys_virtio_blk.so"))?),
+        ("sys-fat.sys", read(&dd.join("libsys_fat.so"))?),
+    ]);
+    let bnd_path = out.join("boot.bnd");
+    fs::write(&bnd_path, &bnd).map_err(|e| format!("{}: {e}", bnd_path.display()))?;
+
+    let part = out.join("part.img");
+    let _ = fs::remove_file(&part);
+    let kib = PART_KIB.to_string();
+    run(Command::new("mkfs.fat").args(["-F", "32", "-s", "1", "-n", "MTDOS", "-C"]).arg(&part).arg(&kib).stdout(Stdio::null()))?;
+    let img = |s: &str| format!("::{s}");
+    run(Command::new("mmd").arg("-i").arg(&part).args([img("/EFI"), img("/EFI/BOOT"), img("/MT-DOS")]))?;
+    let copies = [
+        (root.join("target/x86_64-unknown-uefi/debug/dos-boot-efi.efi"), "/EFI/BOOT/BOOTX64.EFI"),
+        (root.join("target/amd64-unknown-mtdos/debug/doskrnl"), "/MT-DOS/doskrnl.exe"),
+        (bnd_path, "/MT-DOS/boot.bnd"),
+    ];
+    for (src, dst) in copies {
+        run(Command::new("mcopy").arg("-o").arg("-i").arg(&part).arg(src).arg(img(dst)))?;
+    }
+
+    let disk_path = out.join("disk.img");
+    fs::write(&disk_path, disk(&read(&part)?)).map_err(|e| format!("{}: {e}", disk_path.display()))?;
+    println!("build: wrote {}", disk_path.display());
+    Ok(disk_path)
+}
+
+// What the Slice 2 boot must print, in order.
+const EXPECT: [&str; 8] = [
+    "MT-DOS boot ok",
+    "doskrnl ok",
+    "hal: gdt idt ok",
+    "hal: user copy fixup ok",
+    "hal: paging ok",
+    "acpi: ",
+    "mem: ",
+    "doskrnl halted",
+];
+
+pub fn test_qemu(root: &Path) -> Result<(), String> {
+    let disk = build(root)?;
+    let code = env::var("OVMF_CODE").unwrap_or("/usr/share/edk2/ovmf/OVMF_CODE.fd".into());
+    let vars_src = env::var("OVMF_VARS").unwrap_or("/usr/share/edk2/ovmf/OVMF_VARS.fd".into());
+    let vars = root.join("target/mtdos-amd64/vars.fd");
+    fs::copy(&vars_src, &vars).map_err(|e| format!("{vars_src}: {e}"))?;
+
+    let mut child = Command::new("qemu-system-x86_64")
+        .args(["-machine", "q35", "-cpu", "max", "-m", "256M", "-smp", "1"])
+        .args(["-nodefaults", "-display", "none", "-device", "VGA", "-serial", "stdio", "-no-reboot"])
+        .arg("-drive")
+        .arg(format!("if=pflash,format=raw,readonly=on,file={code}"))
+        .arg("-drive")
+        .arg(format!("if=pflash,format=raw,file={}", vars.display()))
+        .arg("-drive")
+        .arg(format!("format=raw,file={}", disk.display()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("qemu-system-x86_64: {e}"))?;
+
+    let (tx, rx) = mpsc::channel();
+    let stdout = child.stdout.take().ok_or("no qemu stdout")?;
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).split(b'\n').map_while(Result::ok) {
+            if tx.send(String::from_utf8_lossy(&line).trim_end().to_string()).is_err() {
+                break;
+            }
+        }
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut next = 0;
+    let mut err = None;
+    while next < EXPECT.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Ok(line) = rx.recv_timeout(left) else {
+            err = Some(format!("timed out waiting for {:?}", EXPECT[next]));
+            break;
+        };
+        println!("| {line}");
+        if line.contains("[BOOT-ERR]") || line.starts_with("trap ") {
+            err = Some(format!("boot failed: {line}"));
+            break;
+        }
+        if line.contains(EXPECT[next]) {
+            next += 1;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    match err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// Builds every image the aarch64 gate covers.
+pub fn check_aarch64(root: &Path) -> Result<(), String> {
+    build_efi(root, "aarch64-unknown-uefi")?;
+    build_elf(root, root, "aarch64", "dos-exec", "krnl.ld", "--bins")?;
+    build_elf(root, root, "aarch64", "dos-dll", "dll.ld", "--lib")?;
+    for p in ["sm", "cmd"] {
+        build_elf(root, root, "aarch64", p, "exe.ld", "--bins")?;
+    }
+    for p in ["sys-virtio-blk", "sys-fat"] {
+        build_elf(root, &root.join("drv"), "aarch64", p, "sys.ld", "--lib")?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crc32_check_value() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+}

@@ -50,3 +50,8 @@ panic = "abort"
 
 [profile.release]
 panic = "abort"
+
+# Unoptimized compiler_builtins references libm symbols that no target here
+# provides; optimized, they are inlined away.
+[profile.dev.package.compiler_builtins]
+opt-level = 3

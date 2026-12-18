@@ -432,6 +432,7 @@ Defined `n_type` tags (`base/abi`):
   * Decoders skip unknown trailing bytes between `name` end and `len` for forward compatibility.
   * Directory `Tread` MUST start at `offset == 0` or an exact `Stat` record boundary (otherwise return `DOS_ERR_INVALID_ARG`).
   * `Twstat` unset sentinels (leave field unchanged): `qid` ignored, `mode = u32::MAX`, `size = u64::MAX`, `mtime_ns = u64::MAX`, `name = ""`.
+* **In-memory `Stat` (`base/proto`):** owns its name inline (`name: [u8; 255]` + `name_len`), so `STAT_NAME_MAX = 255` UTF-8 bytes; longer names are rejected. `Twalk` carries at most `MAXWELEM = 16` names, and `WalkResult` is `{ nwqid: u16, wqid: [Qid; 16] }`.
 * **Bounds rule:** Decoder **MUST** reject any message with `size < HEADER_LEN`, `size > min(buf.len(), negotiated_msize)`, trailing unconsumed bytes, or overflowed length arithmetic.
 
 ### 8.2 Message Table
@@ -515,6 +516,7 @@ MT-DOS exposes a unified virtual hierarchy rooted at `\` alongside classic DOS d
 ### 10.1 Canonical C ABI (`dos.h`, `DOS_API_VERSION = 1`)
 
 * **Canonical `DosStatus` codes (`base/abi`, `u32`):** `DOS_OK = 0`, `DOS_ERR_INVALID_ARG = 1`, `DOS_ERR_NOT_FOUND = 2`, `DOS_ERR_NOT_DIR = 3`, `DOS_ERR_IS_DIR = 4`, `DOS_ERR_ACCESS = 5`, `DOS_ERR_BUSY = 6`, `DOS_ERR_EXISTS = 7`, `DOS_ERR_NO_MEM = 8`, `DOS_ERR_IO = 9`, `DOS_ERR_BROKEN_PIPE = 10`, `DOS_ERR_TIMEOUT = 11`, `DOS_ERR_CANCELLED = 12`, `DOS_ERR_UNSUPPORTED = 13`, `DOS_ERR_BAD_FORMAT = 14`, `DOS_ERR_ABI_MISMATCH = 15`, `DOS_ERR_UNLOADING = 16`, `DOS_ERR_WOULD_BLOCK = 17`, `DOS_ERR_BUFFER_TOO_SMALL = 18`.
+* **Syscall IDs (`base/abi`):** `DOS_SYS_*`, numbered from `1` in `dos.h` declaration order over the calls that trap (`DOS_SYS_BIND = 1` … `DOS_SYS_UNLOAD_DRIVER = 40`). `Ldr*`, `DosHeap*` and `DosGetStartupInfo` stay inside `dos.dll`; `DosAbort` uses `DOS_SYS_EXIT_PROCESS`. `0` is invalid.
 * **Timeout convention:** `timeout_ns == 0` means non-blocking poll; `timeout_ns == UINT64_MAX` means wait indefinitely.
 * **Capability flags (`cap_mask`, 16A):** `DOS_CAP_LOAD_DRV = 1u << 0`, `DOS_CAP_MOUNT = 1u << 1`, `DOS_CAP_SPAWN = 1u << 2`, `DOS_CAP_HW_ACCESS = 1u << 3`, `DOS_CAP_ALL = 0x0Fu`. Effective child caps = `parent.cap_mask & requested_cap_mask` (drop-only).
 * **Namespace inheritance flags (`ns_flags`):** `DOS_NS_SHARE = 0`, `DOS_NS_COPY = 1`, `DOS_NS_CLEAN = 2`.
