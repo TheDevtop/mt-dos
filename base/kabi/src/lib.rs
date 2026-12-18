@@ -87,6 +87,9 @@ pub struct HostApi {
     pub sleep_ms: extern "C" fn(ctx: *mut c_void, ms: u32),
     pub yield_thread: extern "C" fn(ctx: *mut c_void),
     pub log: extern "C" fn(ctx: *mut c_void, level: u8, text: ByteSlice),
+    /// From Passive or Dispatch (a DPC): has the kernel call on_wake soon
+    /// on a thread of its own, at Passive.
+    pub wake: extern "C" fn(ctx: *mut c_void),
 }
 
 #[repr(C)]
@@ -97,6 +100,8 @@ pub struct DriverVtable {
     pub on_flush: extern "C" fn(drv_ctx: *mut c_void, chan: u64, old_tag: u16),
     pub on_reply: extern "C" fn(drv_ctx: *mut c_void, chan: u64, tag: u16, resp: ByteSlice),
     pub on_unload: extern "C" fn(drv_ctx: *mut c_void) -> u32,
+    /// At Passive, after the driver called wake.
+    pub on_wake: extern "C" fn(drv_ctx: *mut c_void),
 }
 
 /// mt_driver_entry, located through the entry_offset of the MT_KIND_SYS note.

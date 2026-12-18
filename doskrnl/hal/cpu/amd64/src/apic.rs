@@ -15,6 +15,9 @@ use crate::cpu::{has_feature, inb, outb, rdmsr, wrmsr};
 pub const VEC_TIMER: u8 = 0x20;
 pub const VEC_DISPATCH: u8 = 0x21;
 pub const VEC_SPURIOUS: u8 = 0xFF;
+/// Device interrupts take the 16 vectors from here: class 3, held off at
+/// Irql::Device (CR8 13), not at Dispatch.
+pub const VEC_DEVICE: u8 = 0x30;
 
 pub const HZ: u64 = 100;
 

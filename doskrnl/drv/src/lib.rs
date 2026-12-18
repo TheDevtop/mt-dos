@@ -17,6 +17,7 @@ extern crate alloc;
 
 mod host;
 mod image;
+mod irq;
 mod kdrv;
 
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -25,7 +26,7 @@ use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use base_abi::{
     DOS_ERR_ABI_MISMATCH, DOS_ERR_BAD_FORMAT, DOS_ERR_BUSY, DOS_ERR_CANCELLED, DOS_ERR_EXISTS, DOS_ERR_INVALID_ARG,
@@ -40,6 +41,7 @@ use doskrnl_msg::{self as msg, ChannelId, Endpoint, Reply, rerror};
 
 use image::{Image, PAGE};
 
+pub use irq::{IrqRouter, SLOTS as IRQ_SLOTS, interrupt};
 pub use kdrv::endpoint as kdrv_endpoint;
 
 #[cfg(target_arch = "x86_64")]
@@ -76,6 +78,7 @@ struct Vt {
     on_flush: extern "C" fn(*mut core::ffi::c_void, u64, u16),
     on_reply: extern "C" fn(*mut core::ffi::c_void, u64, u16, ByteSlice),
     on_unload: extern "C" fn(*mut core::ffi::c_void) -> u32,
+    on_wake: extern "C" fn(*mut core::ffi::c_void),
 }
 
 impl Vt {
@@ -101,6 +104,8 @@ struct Res {
     // Its endpoints, published in \srv\, and the channels it is a client of.
     chans: Vec<(ChannelId, String)>,
     clients: Vec<ChannelId>,
+    // Its interrupt slots.
+    irqs: Vec<usize>,
 }
 
 pub struct Driver {
@@ -112,6 +117,8 @@ pub struct Driver {
     state: AtomicU8,
     // Threads inside the driver's code.
     calls: AtomicU32,
+    // It called wake: the worker runs its on_wake.
+    wake: AtomicBool,
     // Rank 55 at Dispatch: a leaf, and HostApi may be called from a DPC.
     res: SpinLock<Res>,
 }
@@ -129,17 +136,29 @@ impl Driver {
         STATES[self.state() as usize]
     }
 
+    // Counted before the state is read: unload marks the driver dead,
+    // then waits for calls to drain. Safe in interrupt context.
+    fn enter(&self) -> bool {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.state() < DEAD {
+            return true;
+        }
+        self.leave();
+        false
+    }
+
+    fn leave(&self) {
+        self.calls.fetch_sub(1, Ordering::SeqCst);
+    }
+
     /// Runs f on the driver's vtable unless the driver is dead.
     fn call<R>(&self, f: impl FnOnce(&Vt) -> R) -> Option<R> {
-        // Counted before the state is read: unload marks the driver dead,
-        // then waits for calls to drain.
-        self.calls.fetch_add(1, Ordering::SeqCst);
+        if !self.enter() {
+            return None;
+        }
         let vt = self.res.lock().vt;
-        let r = match vt {
-            Some(v) if self.state() < DEAD => Some(f(&v)),
-            _ => None,
-        };
-        self.calls.fetch_sub(1, Ordering::SeqCst);
+        let r = vt.map(|v| f(&v));
+        self.leave();
         r
     }
 
@@ -169,21 +188,32 @@ struct Reg {
     drivers: BTreeMap<u32, Entry>,
     next: u32,
     publisher: Option<&'static dyn EndpointPublisher>,
+    router: Option<&'static dyn IrqRouter>,
     log: Option<fn(&str, &str)>,
 }
 
 // Rank 30 (doskrnl-design.md §4.1). Never held while driver code runs.
-static REG: Mutex<Reg> = Mutex::new(30, Reg { drivers: BTreeMap::new(), next: 1, publisher: None, log: None });
+static REG: Mutex<Reg> =
+    Mutex::new(30, Reg { drivers: BTreeMap::new(), next: 1, publisher: None, router: None, log: None });
 
-/// Wires \srv\ and where driver log lines go (driver name, text).
-pub fn init(publisher: &'static dyn EndpointPublisher, log: fn(&str, &str)) {
-    let mut r = REG.lock();
-    r.publisher = Some(publisher);
-    r.log = Some(log);
+/// Wires \srv\, IRQ routing and where driver log lines go (driver name,
+/// text), and starts the thread that runs on_wake.
+pub fn init(publisher: &'static dyn EndpointPublisher, router: &'static dyn IrqRouter, log: fn(&str, &str)) -> Result<(), DosStatus> {
+    {
+        let mut r = REG.lock();
+        r.publisher = Some(publisher);
+        r.router = Some(router);
+        r.log = Some(log);
+    }
+    irq::start()
 }
 
 fn publisher() -> Result<&'static dyn EndpointPublisher, DosStatus> {
     REG.lock().publisher.ok_or(DOS_ERR_UNSUPPORTED)
+}
+
+fn router() -> Result<&'static dyn IrqRouter, DosStatus> {
+    REG.lock().router.ok_or(DOS_ERR_UNSUPPORTED)
 }
 
 fn log(name: &str, text: &str) {
@@ -251,6 +281,7 @@ pub fn load(bytes: &[u8], cfg: &[u8], ports: &[u16]) -> Result<u32, DosStatus> {
             host: host::Host::new(id, me.as_ptr()),
             state: AtomicU8::new(LOADING),
             calls: AtomicU32::new(0),
+            wake: AtomicBool::new(false),
             res: SpinLock::new(55, Irql::Dispatch, Res::default()),
         });
         r.drivers.insert(id, Entry { d: d.clone(), image: None, slot: (slot, len) });
@@ -285,7 +316,14 @@ pub fn load(bytes: &[u8], cfg: &[u8], ports: &[u16]) -> Result<u32, DosStatus> {
         bury(&d);
         return Err(DOS_ERR_ABI_MISMATCH);
     }
-    let v = Vt { ctx: vt.drv_ctx as usize, on_msg: vt.on_msg, on_flush: vt.on_flush, on_reply: vt.on_reply, on_unload: vt.on_unload };
+    let v = Vt {
+        ctx: vt.drv_ctx as usize,
+        on_msg: vt.on_msg,
+        on_flush: vt.on_flush,
+        on_reply: vt.on_reply,
+        on_unload: vt.on_unload,
+        on_wake: vt.on_wake,
+    };
     let early = {
         let mut r = d.res.lock();
         r.vt = Some(v);
@@ -345,7 +383,8 @@ pub fn unload(id: u32, force: bool) -> Result<(), DosStatus> {
     for (c, t) in left {
         let _ = msg::reply(ChannelId(c), rerror(t, DOS_ERR_UNLOADING));
     }
-    // 3: silence the hardware. No IRQs can be registered in M1.
+    // 3: silence the hardware.
+    irq::silence(&d);
     // 4: the driver's own teardown.
     let st = d.call(|v| (v.on_unload)(v.ctx())).unwrap_or(DOS_OK);
     if st != DOS_OK && !force {
@@ -359,6 +398,7 @@ pub fn unload(id: u32, force: bool) -> Result<(), DosStatus> {
 // Marks d dead, waits for the threads inside it, takes back what it holds
 // and unmaps it, unless leaked DMA keeps it mapped.
 fn bury(d: &Arc<Driver>) {
+    irq::silence(d);
     d.state.store(DEAD, Ordering::SeqCst);
     while d.calls.load(Ordering::SeqCst) != 0 {
         ts::sleep(1_000_000);

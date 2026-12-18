@@ -5,7 +5,8 @@
 
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -157,18 +158,20 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
     let drv = root.join("drv");
     build_efi(root, "x86_64-unknown-uefi")?;
     build_elf(root, root, "amd64", "doskrnl-ex", "krnl.ld", "--bins")?;
-    for p in ["sys-virtio-blk", "sys-fat", "sys-test"] {
+    for p in ["sys-virtio-blk", "sys-fat", "sys-test", "sys-ps2kbd"] {
         build_elf(root, &drv, "amd64", p, "sys.ld", "--lib")?;
     }
 
     let out = root.join("target/mtdos-amd64");
     fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let dd = drv.join("target/amd64-unknown-mtdos/debug");
-    // sys-test.sys is for test-qemu's loader check, not boot-critical.
+    // sys-test.sys and sys-ps2kbd.sys are for test-qemu's checks, not
+    // boot-critical; sm.exe will load sys-ps2kbd.sys from C:\drv\.
     let bnd = pack(&[
         ("sys-virtio-blk.sys", read(&dd.join("libsys_virtio_blk.so"))?, MTDB_FLAG_BOOT_CRITICAL),
         ("sys-fat.sys", read(&dd.join("libsys_fat.so"))?, MTDB_FLAG_BOOT_CRITICAL),
         ("sys-test.sys", read(&dd.join("libsys_test.so"))?, 0),
+        ("sys-ps2kbd.sys", read(&dd.join("libsys_ps2kbd.so"))?, 0),
     ]);
     let bnd_path = out.join("boot.bnd");
     fs::write(&bnd_path, &bnd).map_err(|e| format!("{}: {e}", bnd_path.display()))?;
@@ -180,12 +183,13 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
     let kib = PART_KIB.to_string();
     run(Command::new("mkfs.fat").args(["-F", "32", "-s", "1", "-n", "MTDOS", "-C"]).arg(&part).arg(&kib).stdout(Stdio::null()))?;
     let img = |s: &str| format!("::{s}");
-    run(Command::new("mmd").arg("-i").arg(&part).args([img("/EFI"), img("/EFI/BOOT"), img("/MT-DOS")]))?;
+    run(Command::new("mmd").arg("-i").arg(&part).args([img("/EFI"), img("/EFI/BOOT"), img("/MT-DOS"), img("/drv")]))?;
     let copies = [
         (root.join("target/x86_64-unknown-uefi/debug/boot-efi.efi"), "/EFI/BOOT/BOOTX64.EFI"),
         (root.join("target/amd64-unknown-mtdos/debug/doskrnl"), "/MT-DOS/doskrnl.exe"),
         (bnd_path, "/MT-DOS/boot.bnd"),
         (readme, "/README.TXT"),
+        (dd.join("libsys_ps2kbd.so"), "/drv/sys-ps2kbd.sys"),
     ];
     for (src, dst) in copies {
         run(Command::new("mcopy").arg("-o").arg("-i").arg(&part).arg(src).arg(img(dst)))?;
@@ -201,9 +205,12 @@ const MTDB_FLAG_BOOT_CRITICAL: u32 = 1;
 // C:\README.TXT; doskrnl-ex's checks read it back.
 const README: &str = "Welcome to MT-DOS.\n";
 
+// Typed into the PS/2 keyboard through QEMU's monitor.
+const KEYS: &str = "sendkey h\nsendkey i\nsendkey ret\n";
+
 // What the boot must print, in order. Phase 1 stops at the missing
 // dos.dll until it is written.
-const EXPECT: [&str; 31] = [
+const EXPECT: [&str; 33] = [
     "MT-DOS boot ok",
     "doskrnl ok",
     "hal: gdt idt ok",
@@ -233,6 +240,8 @@ const EXPECT: [&str; 31] = [
     "drv: load unload ok",
     "drv: virtio-blk ok",
     "drv: fat ok",
+    "kbd: ready",
+    "drv: ps2kbd ok",
     "sys-virtio-blk: blk0: ",
     "boot: C:\\lib\\dos.dll: error 2",
 ];
@@ -243,6 +252,8 @@ pub fn test_qemu(root: &Path) -> Result<(), String> {
     let vars_src = env::var("OVMF_VARS").unwrap_or("/usr/share/edk2/ovmf/OVMF_VARS.fd".into());
     let vars = root.join("target/mtdos-amd64/vars.fd");
     fs::copy(&vars_src, &vars).map_err(|e| format!("{vars_src}: {e}"))?;
+    let monitor = root.join("target/mtdos-amd64/monitor.sock");
+    let _ = fs::remove_file(&monitor);
 
     let mut child = Command::new("qemu-system-x86_64")
         .args(["-machine", "q35", "-cpu", "max", "-m", "256M", "-smp", "1"])
@@ -254,6 +265,8 @@ pub fn test_qemu(root: &Path) -> Result<(), String> {
         .arg("-drive")
         .arg(format!("if=none,id=disk,format=raw,file={}", disk.display()))
         .args(["-device", "virtio-blk-pci,drive=disk"])
+        .arg("-monitor")
+        .arg(format!("unix:{},server=on,wait=off", monitor.display()))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()
@@ -285,6 +298,13 @@ pub fn test_qemu(root: &Path) -> Result<(), String> {
         }
         if line.contains(EXPECT[next]) {
             next += 1;
+        }
+        // The keyboard check waits for these keys.
+        if line.contains("kbd: ready") {
+            if let Err(e) = UnixStream::connect(&monitor).and_then(|mut m| m.write_all(KEYS.as_bytes())) {
+                err = Some(format!("{}: {e}", monitor.display()));
+                break;
+            }
         }
     }
     let _ = child.kill();

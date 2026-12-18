@@ -10,6 +10,8 @@ mod apic;
 #[cfg(target_arch = "x86_64")]
 mod cpu;
 #[cfg(target_arch = "x86_64")]
+mod ioapic;
+#[cfg(target_arch = "x86_64")]
 pub mod paging;
 #[cfg(target_arch = "x86_64")]
 mod syscall;
@@ -19,9 +21,11 @@ mod trap;
 mod user;
 
 #[cfg(target_arch = "x86_64")]
-pub use apic::{HZ, VEC_DISPATCH, VEC_TIMER};
+pub use apic::{HZ, VEC_DEVICE, VEC_DISPATCH, VEC_TIMER};
 #[cfg(target_arch = "x86_64")]
 pub use cpu::{Amd64, CPU, read_cr3, set_fs_base, write_cr3};
+#[cfg(target_arch = "x86_64")]
+pub use ioapic::{ioapic_init, ioapic_mask, ioapic_route};
 #[cfg(target_arch = "x86_64")]
 pub use syscall::{SyscallFrame, set_kernel_stack, set_syscall_handler};
 #[cfg(target_arch = "x86_64")]

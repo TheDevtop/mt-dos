@@ -8,7 +8,7 @@ use alloc::collections::BTreeMap;
 use core::alloc::Layout;
 use core::ffi::c_void;
 
-use base_abi::{DOS_ERR_ACCESS, DOS_ERR_INVALID_ARG, DOS_ERR_NOT_FOUND, DOS_ERR_UNSUPPORTED, DOS_OK, DosStatus};
+use base_abi::{DOS_ERR_ACCESS, DOS_ERR_INVALID_ARG, DOS_ERR_NOT_FOUND, DOS_OK, DosStatus};
 use base_kabi::{ByteSlice, DpcFn, HostApi, IsrFn, KDRV_ABI_VERSION, PciAddr};
 use doskrnl_hal_core::{PhysAddr, VirtAddr, cpu};
 use doskrnl_ke_ts as ts;
@@ -53,6 +53,7 @@ impl Host {
             sleep_ms: h_sleep_ms,
             yield_thread: h_yield_thread,
             log: h_log,
+            wake: h_wake,
         })
     }
 
@@ -270,9 +271,12 @@ extern "C" fn h_pci_write_cfg(_: *mut c_void, addr: PciAddr, offset: u16, width:
     status(unsafe { cpu().pci_write_cfg(addr.bus, addr.dev, addr.func, o, width, val) })
 }
 
-// IRQs arrive with sys-ps2kbd and IOAPIC routing.
-extern "C" fn h_register_irq(_: *mut c_void, _: u32, _: IsrFn, _: DpcFn, _: *mut c_void) -> u32 {
-    DOS_ERR_UNSUPPORTED
+extern "C" fn h_register_irq(ctx: *mut c_void, irq: u32, isr: IsrFn, dpc: DpcFn, drv_ctx: *mut c_void) -> u32 {
+    status(crate::irq::register(drv(ctx), irq, isr, dpc, drv_ctx as usize))
+}
+
+extern "C" fn h_wake(ctx: *mut c_void) {
+    let _ = crate::irq::wake(drv(ctx));
 }
 
 extern "C" fn h_publish_endpoint(ctx: *mut c_void, name: ByteSlice, out_chan: *mut u64) -> u32 {

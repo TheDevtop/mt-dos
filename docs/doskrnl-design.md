@@ -58,6 +58,7 @@ In addition to all global rules in `mtdos-design.md`, `doskrnl.exe` and its Ring
 | `doskrnl-ke-ts` | `SyscallHandler` | `doskrnl-ex` | Routes trapped `Dos*` calls without `ke -> ps/ns/msg` edges. |
 | `doskrnl-mm` | `BackingPager` | *(Phase 2 FS bridge)* | Reserved hook for unified page-cache paging (**4A**; unused in M1 per **13A**). |
 | `doskrnl-drv` | `EndpointPublisher` | `doskrnl-sv-srv` (wired in `doskrnl-ex`) | Publishes a driver's channel as `\srv\<name>`, looks names up for `open_channel`, delists at unload. |
+| `doskrnl-drv` | `IrqRouter` | `doskrnl-ex` | Routes a driver's ISA IRQ (MADT overrides) to a device slot through the HAL's IOAPIC, and masks it again at unload. |
 | `doskrnl-ps` | `ProcessHook` | `doskrnl-ex` | Told of every process start and end: gives a child a copy of its parent's `\env\` and frees it on exit. |
 | `doskrnl-sv-net` | `NetDeviceHook` *(M2, with the first NIC)* | `doskrnl-ex` (**24A**) | Connects NIC driver channels (`sys-virtio-net`, `sys-e1000e`, `sys-bcmgenet`, `udrv-*`) to `doskrnl-sv-net`. |
 | `doskrnl-sv-net` | `NetEngine` *(internal)* | `SmoltcpEngine` *(M1–M4)* | Encapsulates `smoltcp` (Option Y) for drop-in future replacement. |
@@ -198,7 +199,8 @@ pub fn cpu() -> &'static dyn HalCpuCore;
 | `55` | `doskrnl-drv` per-driver resources (pool, MMIO, DMA, in-flight tags, vtable) | `Dispatch` | Leaf; may allocate. `HostApi` may be called from a DPC |
 | `60` | `doskrnl-ke-vm` kernel heap | `Dispatch` | Never blocks or wakes threads |
 | `70` | `doskrnl-ke-vm` PFN database & page tables | `Dispatch` | Frame allocation/free |
-| `80` | `doskrnl-hal-core` IRQ routing table | `Device` | Masks/dispatches vectors |
+| `80` | `doskrnl-drv` IRQ slot table | `Device` | Leaf; taken in interrupt context to find a slot's isr/dpc |
+| `82` | `doskrnl-hal-cpu-amd64` IOAPIC select/window pair | `Device` | Leaf: one redirection entry |
 | `85` | `doskrnl-hal-cpu-amd64` PCI config address/data pair | `Device` | Leaf: one config access |
 | `90` | `doskrnl-ke-ts` per-CPU DPC queues | `Device` | Fixed-size: ISRs queue DPCs and cannot allocate |
 | `255` | `EarlyConsole` / panic log leaf lock | `High` | Leaf only — never acquires any other lock |
@@ -364,7 +366,7 @@ All `doskrnl-sv-*` crates are **`#![forbid(unsafe_code)]`** with zero cross-depe
 * **`doskrnl-sv-proc` (`\proc\`):** A directory per live process: `<pid>\status` (`<pid> <ppid> <name> <running|exiting> <threads>`), `<pid>\mem` (`<bytes of address space claimed> <bytes of it mapped>`), `<pid>\ctl` (takes `kill`; `suspend` is `DOS_ERR_UNSUPPORTED` in M1).
 * **`doskrnl-sv-env` (`\env\`):** Variables as files, a set per `ReqCtx::client` (**20A**), names case-sensitive, at most 64 KiB each. A child starts with a copy of its parent's set (`ProcessHook`).
 * **`doskrnl-sv-vol` (`\vol\`):** An empty file per drive letter in `ReqCtx::client`'s `MountTable` (**20A**), found through the `doskrnl-ns` client registry.
-* **`doskrnl-sv-dev` (`\dev\`):** `null`, `zero`, `cons`. `cons` writes go to the `EarlyConsole`; reads are cooked: typed bytes are echoed, backspace edits, a read returns at most one line, `^D` on an empty line is end of file. Bytes arrive through `doskrnl_sv_dev::input`, fed by a `doskrnl-ex` thread polling COM1 every tick (no IRQ routed yet) and later by `\srv\kbd0` (**22B**). `\dev\kdrv\` is not part of it: `doskrnl-drv` serves that tree itself and `doskrnl-ex` mounts it at `\dev\kdrv` (longest prefix wins).
+* **`doskrnl-sv-dev` (`\dev\`):** `null`, `zero`, `cons`. `cons` writes go to the `EarlyConsole`; reads are cooked: typed bytes are echoed, backspace edits, a read returns at most one line, `^D` on an empty line is end of file. Bytes arrive through `doskrnl_sv_dev::input`, fed by a `doskrnl-ex` thread polling COM1 every tick (no IRQ routed for it) and by a `doskrnl-ex` thread that `doskrnl-ex`'s `EndpointPublisher` starts when `kbd0` is published: it reads `\srv\kbd0\data` until the read fails (**22B**). `\dev\kdrv\` is not part of it: `doskrnl-drv` serves that tree itself and `doskrnl-ex` mounts it at `\dev\kdrv` (longest prefix wins).
 * **`doskrnl-sv-pipe` (`\pipe\`):** Full-duplex stream pipes, 64 KiB buffered per direction. Tree: `\pipe\new` (clone file: opening it makes a pipe, reading it gives the id) and `\pipe\<id>\{a,b}`. `DosPipe` attaches with `"new"` and opens both ends directly (works under `DOS_NS_CLEAN` and backs **15A** `DosPostSrv`). EOF once the peer end has no open fid (or is shut for writing) and is drained; `DOS_ERR_BROKEN_PIPE` on write to a closed peer. `DOS_PIPE_MSG`, `\pipe\<id>\ctl` and `\pipe\named\` are deferred.
 * **`doskrnl-sv-net` (`\net\`, Option Y / **24A**):**
   * Tree: `\net\arp`, `\net\ipifc`, `\net\iproute` (read-only text), `\net\cs` (write `tcp!127.0.0.1!80`, read `\net\tcp\clone 127.0.0.1!80`; numeric only, `*` for announce), and `\net\{tcp,udp}\clone` + `<n>\{ctl,data,listen,local,remote,status}`. `\net\ether0\*` comes with a NIC.
@@ -381,10 +383,10 @@ All `doskrnl-sv-*` crates are **`#![forbid(unsafe_code)]`** with zero cross-depe
 All status returns use `DosStatus` (`u32`, `0 = DOS_OK`).
 
 **IRQL / Concurrency Contract:**
-* `DriverVtable::{on_msg, on_flush, on_reply, on_unload}` run at **`Irql::Passive`** (may sleep and allocate pageable pool).
+* `DriverVtable::{on_msg, on_flush, on_reply, on_unload, on_wake}` run at **`Irql::Passive`** (may sleep and allocate pageable pool).
 * Registered `isr` runs at **`Irql::Device`** (non-blocking, non-pageable pool only).
 * Registered `dpc` runs at **`Irql::Dispatch`** (non-blocking, non-pageable pool only).
-* `HostApi::reply_msg` is safe from `Passive` or `Dispatch`.
+* `HostApi::wake` is safe from `Passive` or `Dispatch`; `reply_msg` from `Passive` only (a DPC wakes the driver, whose `on_wake` replies).
 
 ```rust
 pub const KDRV_ABI_VERSION: u32 = 1;
@@ -444,6 +446,8 @@ pub struct HostApi {
     pub sleep_ms: extern "C" fn(ctx: *mut core::ffi::c_void, ms: u32),
     pub yield_thread: extern "C" fn(ctx: *mut core::ffi::c_void),
     pub log: extern "C" fn(ctx: *mut core::ffi::c_void, level: u8, text: ByteSlice),
+    /// From Passive or Dispatch: the kernel calls on_wake soon, at Passive, on its worker thread.
+    pub wake: extern "C" fn(ctx: *mut core::ffi::c_void),
 }
 
 #[repr(C)]
@@ -454,6 +458,7 @@ pub struct DriverVtable {
     pub on_flush: extern "C" fn(drv_ctx: *mut core::ffi::c_void, chan: u64, old_tag: u16),
     pub on_reply: extern "C" fn(drv_ctx: *mut core::ffi::c_void, chan: u64, tag: u16, resp: ByteSlice),
     pub on_unload: extern "C" fn(drv_ctx: *mut core::ffi::c_void) -> u32,
+    pub on_wake: extern "C" fn(drv_ctx: *mut core::ffi::c_void),
 }
 
 pub type DriverEntryFn = extern "C" fn(
@@ -465,13 +470,14 @@ pub type DriverEntryFn = extern "C" fn(
 
 *Note:* `port_read_u8`/`port_write_u8` validate the port against the driver's allowlist, given to `DosLoadDriver` (e.g., `0x60`/`0x64` for `sys-ps2kbd.sys`, from `ports` in `drivers.toml`). `sdk-kdrv` wraps this raw ABI into `export_kdrv!(MyDriver);` bridging `base-proto` against the `Server` trait with `ReqCtx`.
 
-*`sdk-kdrv`:* a driver implements `base_proto::Server` and `sdk_kdrv::Driver` (`const NAME` for the note, `init(host, cfg)` which publishes its endpoints, optional `unload`). `export_kdrv!` generates the note parts, `mt_driver_entry`, the vtable, a `#[global_allocator]` on the `HostApi` pool and a `#[panic_handler]` that logs `panic: <msg>` and yields forever. One lock (spinning with `yield_thread`) serializes the driver; each request is decoded, served and answered before `on_msg` returns, so `on_flush` has nothing to do and `DOS_ERR_WOULD_BLOCK` is a plain error. `Host` wraps every `HostApi` call but `register_irq` (with `sys-ps2kbd.sys`); `Host::call(chan, &Msg)` is the client side: it picks a free tag, sends, and yields until `on_reply` (which takes only a small pending-reply table, never the driver lock, since a reply can arrive inside `send_msg`) delivers that tag's reply; an `Rerror` comes back as its status. A driver's replies are held until its entry returns, so `init` must not call: `sys-fat.sys` opens its volume at the first `Tattach`.
+*`sdk-kdrv`:* a driver implements `base_proto::Server` and `sdk_kdrv::Driver` (`const NAME` for the note, `init(host, cfg)` which publishes its endpoints, optional `unload`). `export_kdrv!` generates the note parts, `mt_driver_entry`, the vtable, a `#[global_allocator]` on the `HostApi` pool and a `#[panic_handler]` that logs `panic: <msg>` and yields forever. One lock (spinning with `yield_thread`) serializes the driver; each request is decoded and served in `on_msg`. A request the driver answers `DOS_ERR_WOULD_BLOCK` is parked, as `doskrnl_msg::Served` does, and served again after every later request and every `on_wake`; `on_flush` answers a parked request `Rerror(DOS_ERR_CANCELLED)`. `Host` wraps every `HostApi` call; `Host::register_irq(irq, isr: fn() -> bool)` runs `isr` at `Device` (lock-free state only) and, when it returns true, a DPC that calls `wake`, so parked requests are retried at `Passive`. `sdk_kdrv::host()` gives the `Host` to code that has none at hand, such as an isr. `Host::call(chan, &Msg)` is the client side: it picks a free tag, sends, and yields until `on_reply` (which takes only a small pending-reply table, never the driver lock, since a reply can arrive inside `send_msg`) delivers that tag's reply; an `Rerror` comes back as its status. A driver's replies are held until its entry returns, so `init` must not call: `sys-fat.sys` opens its volume at the first `Tattach`.
 
 *M1 implementation (`doskrnl-drv`):*
 * Driver code runs on the calling thread at `Passive` and may be entered by several threads at once: `on_msg` on the requester's, `on_reply` on the replier's. A driver's endpoint answers `Tversion` itself (`publish_endpoint` runs inside `mt_driver_entry`); requests before the entry returns get `DOS_ERR_BUSY`. A `Tflush` calls `on_flush`; if the old request is still unanswered it is cancelled before the `Rflush` (**20A**).
-* `reply_msg` only answers on the driver's own channels. From `Dispatch` it returns `DOS_ERR_UNSUPPORTED` until `register_irq` exists; with IRQs, replies from a DPC are queued and delivered by a `doskrnl-drv` worker thread.
+* `reply_msg` only answers on the driver's own channels, and from `Passive` only (else `DOS_ERR_UNSUPPORTED`): a DPC calls `wake`, and `doskrnl-drv`'s worker thread then calls the driver's `on_wake` at `Passive`.
+* `register_irq` takes ISA IRQs 0–15 (M1), one driver per IRQ, at `Passive`. `doskrnl-drv` gives each one of 16 device slots and has `IrqRouter` route it (`doskrnl-ex`: MADT override → IOAPIC entry → vector `0x30 + slot` on the boot CPU, class 3, so masked at `Device` but not at `Dispatch`). On the interrupt the HAL's handler calls `doskrnl_drv::interrupt(slot)`, which raises to `Device`, runs `isr`, and queues the `dpc` if it returns true; both enter the driver like any other call, so unload's dead-and-drained wait covers them.
 * A driver is a client as `ClientId(1 << 63 | id)`. `send_msg` takes whole messages with the driver's own fids and tags; `doskrnl-msg` maps them to channel-unique ones and the reply comes back to `on_reply` with the driver's tag. Replies that arrive while the entry still runs are held until it returns.
-* `pci_*` go through the HAL's config access (segment 0 only, offsets below 256; any function, as Ring 0 drivers are trusted); `pci_find` scans every bus, device and function per call and returns the `index`'th whose class code matches under `class_mask`. On aarch64 they return `DOS_ERR_UNSUPPORTED`. `register_irq` returns `DOS_ERR_UNSUPPORTED` until IOAPIC routing (with `sys-ps2kbd.sys`). `query_time` gives unix time `0` (no wall clock yet).
+* `pci_*` go through the HAL's config access (segment 0 only, offsets below 256; any function, as Ring 0 drivers are trusted); `pci_find` scans every bus, device and function per call and returns the `index`'th whose class code matches under `class_mask`. On aarch64 they return `DOS_ERR_UNSUPPORTED`. `query_time` gives unix time `0` (no wall clock yet).
 * `\dev\kdrv\ctl` reads one `<id> <name> <state>` line per driver and takes `unload <id>` or `unload <id> force`; `\dev\kdrv\<name>\stats` reads `<id> <state> <inflight> <fids> <pool> <mmio> <dma>` (bytes). States: `loading`, `running`, `unloading`, `dead`, `leaked`.
 
 ### 7.2 `.sys` MVP Verification Checklist (9C) & M1 Driver Notes
@@ -484,13 +490,13 @@ pub type DriverEntryFn = extern "C" fn(
 * **`sys-virtio-blk.sys` (31A):** Abstracts over both VirtIO-PCI (`amd64` QEMU) and VirtIO-MMIO (`aarch64` QEMU `virt`). Publishes `\srv\blk0`. Receives `cfg` (e.g., `transport=auto`) from Phase 1 boot bundle. M1: the first virtio-blk on PCI (class `01:00`, vendor `0x1AF4`, device `0x1001`/`0x1042`), virtio 1.x modern transport, one 8-entry split virtqueue, polled (no IRQs), one request at a time through a 64 KiB DMA bounce buffer, 5 s timeout. `cfg` is `transport=auto` or `transport=pci`; the MMIO transport and its discovery come with the aarch64 kernel (M2). `\srv\blk0` is a root holding `data`, the whole disk (stat size = capacity; read-only if the device says so): reads and writes start on a 512-byte sector, a read's count is cut to whole sectors, a write's must be whole. Unload resets the device before freeing its DMA.
 * **`sys-fat.sys` (23B):** Talks to `\srv\blk0` via `open_channel`/`send_msg`. Includes a minimal `#![forbid(unsafe_code)]` MBR/GPT parser selecting the shared FAT32 ESP/`C:\` partition (or `part=<n>` from `cfg`/`attach_args`). Rejects reserved DOS names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with/without extension) and trailing dots/spaces (`DOS_ERR_INVALID_ARG`). Uses `query_time` for `mtime_ns`. M1: `cfg` is `blk=<srv>;part=auto|<n>`; `init` only opens the blk channel and publishes `\srv\fat0`, the volume (GPT, else MBR, else a bare file system; `part=auto` takes the first partition with a FAT32 boot sector, 512-byte sectors only) is opened at the first `Tattach`. Read, create (files and directories), write/extend, `OTRUNC`, `OAPPEND`, remove (empty directories only, else `DOS_ERR_BUSY`); `wstat` is `DOS_ERR_UNSUPPORTED` (no rename). Names match ignoring ASCII case; long names are read and written (VFAT LFN with a `BASE~N.EXT` alias; names that are exact upper-case 8.3 get no long name). Both FAT copies are written; FSInfo's free count is set to unknown on the first change. No caching beyond one FAT sector; each fid re-reads its directory entry. Qid paths are the 8.3 entry's disk position.
 * **`sys-test.sys`:** test only, built on `sdk-kdrv`: publishes `\srv\test` (one file, `hello`); `test-qemu` loads it from `boot.bnd` (not boot-critical), reads it, and unloads it.
-* **`sys-ps2kbd.sys` (22B — `amd64` only, `boot = false`):** Loaded by `sm.exe` from `C:\drv\sys-ps2kbd.sys`. Uses scoped `port_read_u8`/`port_write_u8` (`0x60`/`0x64`) and `register_irq(1, ...)` (routed via MADT ISO in `doskrnl-hal-fw-acpi`). Translates Set 1 scancodes (Shift/Ctrl/Alt/Enter/Backspace) to UTF-8 in a bounded ring buffer and publishes `\srv\kbd0` (fed into `\dev\cons` through `doskrnl_sv_dev::input`). Fails probe gracefully if no i8042 exists.
+* **`sys-ps2kbd.sys` (22B — `amd64` only, `boot = false`):** Loaded by `sm.exe` from `C:\drv\sys-ps2kbd.sys`. Uses scoped `port_read_u8`/`port_write_u8` (`0x60`/`0x64`) and `register_irq(1, ...)` (routed via MADT ISO in `doskrnl-hal-fw-acpi`). Translates Set 1 scancodes (Shift/Ctrl/Alt/Enter/Backspace) to UTF-8 in a bounded ring buffer and publishes `\srv\kbd0` (fed into `\dev\cons` through `doskrnl_sv_dev::input`). Fails probe gracefully if no i8042 exists. M1: turns on the controller's IRQ 1 and translation and has the keyboard scan; the isr reads one byte into a 256-byte lock-free ring; reads translate it (US layout, Shift, Caps Lock, Ctrl+letter as control codes, Enter as CR; extended `E0` keys have no text) and park while there is no text. `\srv\kbd0` is a root holding `data`, read-only. `test-qemu` loads it from `boot.bnd` (non-critical) and types into it through QEMU's monitor; the image also carries it as `C:\drv\sys-ps2kbd.sys`.
 
 ### 7.3 5-Step Unload Quiesce Protocol (`DosUnloadDriver`)
 
 1. **Delist** endpoint from `\srv\`.
 2. **Drain & Flush:** Reject new requests with `DOS_ERR_UNLOADING`; issue `Tflush` (`on_flush`) for each in-flight request and wait up to 1 s for them to end. Without `DOS_UNLOAD_FORCE`, unload is refused with `DOS_ERR_BUSY` (and undone) while fids are open on the driver's channels, such as a mount's root, or requests do not end; forced, the rest get `Rerror(DOS_ERR_UNLOADING)` and so does every later request on its channels.
-3. **Silence hardware:** Mask/unregister IRQ, quiesce DMA, run grace barrier ensuring no CPU remains in ISR/DPC.
+3. **Silence hardware:** Mask/unregister IRQ, quiesce DMA, run grace barrier ensuring no CPU remains in ISR/DPC. (M1: the IRQs are masked and their slots freed; step 5's wait for calls to drain is the barrier.)
 4. **Teardown callback:** Call `on_unload(drv_ctx)`; abort if non-`DOS_OK` unless forced.
 5. **Audit & unmap:** Mark the driver dead and wait for every thread inside it to leave; delist, clunk the fids it holds as a client, free leaked pool and MMIO; with leaked DMA the image stays mapped (state `leaked`), else unmap and free `RX`/`R`/`RW` pages.
 

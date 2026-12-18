@@ -4,6 +4,7 @@
 //! (MMIO, DMA) is checked against its records when given back, so passing
 //! a wrong one fails rather than corrupts.
 
+use core::ffi::c_void;
 use core::ptr;
 
 use base_abi::{DOS_OK, DosStatus};
@@ -123,5 +124,29 @@ impl Host {
 
     pub fn yield_now(&self) {
         (self.0.yield_thread)(self.0.host_ctx);
+    }
+
+    /// Runs isr at Device on every interrupt of ISA irq; when it returns
+    /// true the driver's parked requests are served again soon, at
+    /// Passive. isr may touch only lock-free state.
+    pub fn register_irq(&self, irq: u32, isr: fn() -> bool) -> Result<(), DosStatus> {
+        ok((self.0.register_irq)(self.0.host_ctx, irq, isr_tramp, dpc_tramp, isr as *mut c_void))
+    }
+
+    /// From Passive or a DPC: serve the parked requests again soon.
+    pub fn wake(&self) {
+        (self.0.wake)(self.0.host_ctx);
+    }
+}
+
+extern "C" fn isr_tramp(ctx: *mut c_void) -> bool {
+    // SAFETY: register_irq passed a fn() -> bool as ctx.
+    let isr = unsafe { core::mem::transmute::<*mut c_void, fn() -> bool>(ctx) };
+    isr()
+}
+
+extern "C" fn dpc_tramp(_: *mut c_void) {
+    if let Some(h) = crate::host() {
+        h.wake();
     }
 }

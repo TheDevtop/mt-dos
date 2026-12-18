@@ -19,5 +19,9 @@ The FFI shim between `base-kabi` and a driver's `Server`.
   hands out is unique. Nothing yields while holding one.
 - **Requests:** `on_msg`'s and `entry`'s byte slices are read only for
   the call's duration; a zero-length cfg is never turned into a slice.
+- **IRQs:** `register_irq` hands the kernel the driver's `fn() -> bool`
+  as `drv_ctx`; `isr_tramp` turns it back into that type and nothing
+  else. The isr runs at Device and must touch only lock-free state; the
+  DPC only calls `wake`.
 - **Allocator:** `Pool` passes size and alignment to the kernel's pool
   unchanged and returns null before `entry` has run.

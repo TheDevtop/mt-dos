@@ -12,6 +12,8 @@ writes through the HHDM cannot be expressed in safe Rust.
   `HalCpuCore` impl.
 - `trap.rs`: GDT/TSS/IDT statics, the 256 vector stubs, `init`.
 - `apic.rs`: x2APIC and timer MSRs, PIC masking, PIT calibration.
+- `ioapic.rs`: the IOAPIC's select/window registers, through a mapping
+  `doskrnl-ex` makes and keeps; the pair is used only under its lock.
 - `user.rs`: the `mtdos_copy_user` routine, SMAP bracketing, fault fixup.
 - `syscall.rs`: SYSCALL MSRs, the GS-relative entry stub.
 - `paging.rs`: page-table reads and writes through the HHDM.

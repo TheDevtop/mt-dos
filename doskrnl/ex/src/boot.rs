@@ -11,7 +11,7 @@ use alloc::vec;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use base_abi::{DOS_BIND_REPLACE, DOS_CAP_ALL, DOS_ERR_NOT_FOUND, DOS_NS_COPY, DosStatus};
+use base_abi::{DOS_BIND_REPLACE, DOS_CAP_ALL, DOS_ERR_BUSY, DOS_ERR_NOT_FOUND, DOS_ERR_UNSUPPORTED, DOS_NS_COPY, DosStatus};
 use base_bootabi::{
     BOOT_ABI_VERSION, BootBundleKind, BootInfo, BootMemoryKind, BootMemoryRegion, Bundle, HHDM_BASE,
     MTDB_FLAG_BOOT_CRITICAL,
@@ -23,6 +23,7 @@ use doskrnl_hal_plat_vm::{Console, Uart16550};
 use doskrnl_ke_ts as ts;
 use doskrnl_ke_vm as vm;
 use doskrnl_msg::{self as msg, ChannelId, KERNEL};
+use doskrnl_drv::IRQ_SLOTS;
 use doskrnl_ns::{DosFid, Namespace};
 use doskrnl_ps::{self as ps, Startup};
 
@@ -80,6 +81,7 @@ fn on_irq(v: u8, from_user: bool) {
     match v {
         hal::VEC_TIMER => ts::clock(),
         hal::VEC_DISPATCH => ts::dispatch(),
+        v if v >= hal::VEC_DEVICE && v - hal::VEC_DEVICE < IRQ_SLOTS as u8 => doskrnl_drv::interrupt((v - hal::VEC_DEVICE) as usize),
         _ => {}
     }
     if from_user {
@@ -134,7 +136,12 @@ struct Publisher;
 
 impl doskrnl_drv::EndpointPublisher for Publisher {
     fn publish(&self, name: &str, chan: ChannelId) -> Result<(), DosStatus> {
-        doskrnl_sv_srv::publish(name, chan)
+        doskrnl_sv_srv::publish(name, chan)?;
+        if name == "kbd0" {
+            KBD.store(chan.0, Ordering::Release);
+            ts::spawn(kbd_feeder, 0)?;
+        }
+        Ok(())
     }
     fn lookup(&self, name: &str) -> Option<ChannelId> {
         doskrnl_sv_srv::lookup(name)
@@ -145,6 +152,56 @@ impl doskrnl_drv::EndpointPublisher for Publisher {
 }
 
 static PUBLISHER: Publisher = Publisher;
+
+// Where each ISA IRQ arrives, from the MADT: gsi, then bit 32 active low,
+// bit 33 level, bit 34 known.
+static ISA: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+
+// Driver IRQs through the IOAPIC, slot s on vector VEC_DEVICE + s.
+struct Router;
+
+impl doskrnl_drv::IrqRouter for Router {
+    fn route(&self, irq: u32, slot: usize) -> Result<(), DosStatus> {
+        let r = ISA.get(irq as usize).map_or(0, |a| a.load(Ordering::Relaxed));
+        if r & 1 << 34 == 0 || slot >= IRQ_SLOTS {
+            return Err(DOS_ERR_UNSUPPORTED);
+        }
+        hal::ioapic_route(r as u32, hal::VEC_DEVICE + slot as u8, r & 1 << 32 != 0, r & 1 << 33 != 0)
+    }
+    fn unroute(&self, irq: u32) {
+        if let Some(a) = ISA.get(irq as usize) {
+            hal::ioapic_mask(a.load(Ordering::Relaxed) as u32);
+        }
+    }
+}
+
+static ROUTER: Router = Router;
+
+static KBD: AtomicU64 = AtomicU64::new(0);
+
+// \srv\kbd0 into \dev\cons, until the keyboard goes. Its driver publishes
+// from inside its entry, so the first attach may find it still loading.
+fn kbd_feeder(_: usize) {
+    let c = ChannelId(KBD.load(Ordering::Acquire));
+    let root = loop {
+        match msg::attach(c, KERNEL, b"") {
+            Ok((f, _)) => break f,
+            Err(DOS_ERR_BUSY) => ts::sleep(10_000_000),
+            Err(_) => return,
+        }
+    };
+    let data = msg::walk(c, KERNEL, root, &["data"]).ok().and_then(|w| w.0);
+    let _ = msg::clunk(c, KERNEL, root);
+    let Some(data) = data else {
+        return;
+    };
+    if msg::open(c, KERNEL, data, OREAD).is_ok() {
+        while let Ok(b) = msg::read(c, KERNEL, data, 0, 64) {
+            doskrnl_sv_dev::input(&b);
+        }
+    }
+    let _ = msg::clunk(c, KERNEL, data);
+}
 
 fn drv_log(name: &str, text: &str) {
     let _ = writeln!(Out(&uart()), "{name}: {text}");
@@ -251,9 +308,14 @@ pub fn run(info: &'static BootInfo) {
     // tables, in the HHDM.
     let ioapic = match unsafe { doskrnl_hal_fw_acpi::find_madt_hhdm(info.acpi_rsdp_phys, info.hhdm_offset) } {
         Ok(m) => {
+            for (i, a) in ISA.iter().enumerate() {
+                if let Some(r) = m.isa_irq_route(i as u8) {
+                    a.store(r.gsi as u64 | (r.active_low as u64) << 32 | (r.level as u64) << 33 | 1 << 34, Ordering::Relaxed);
+                }
+            }
             let r = m.isa_irq_route(1).unwrap();
             let _ = writeln!(o, "acpi: {} ioapic, isa irq1 -> gsi {}", m.nioapic, r.gsi);
-            (m.nioapic > 0).then_some(m.ioapics[0].addr)
+            (m.nioapic > 0).then_some(m.ioapics[0])
         }
         Err(e) => {
             let _ = writeln!(o, "acpi: error {e}");
@@ -278,6 +340,16 @@ pub fn run(info: &'static BootInfo) {
     let con: &'static Console = Box::leak(Box::new(con));
     let mut o = Out(con.get());
     let _ = writeln!(o, "vm: {} MiB free", vm::free_pages() / 256);
+    if let Some(io) = ioapic {
+        // SAFETY: the MADT puts an IOAPIC there; the HAL keeps the mapping.
+        match unsafe { vm::map_mmio(PhysAddr(io.addr as u64), 0x20) } {
+            // SAFETY: va maps its registers, for good; interrupts are off.
+            Ok(va) => unsafe { hal::ioapic_init(va.0, io.gsi_base) },
+            Err(e) => {
+                let _ = writeln!(o, "vm: ioapic error {e}");
+            }
+        }
+    }
 
     if let Err(e) = ts::init() {
         let _ = writeln!(o, "ts: error {e}");
@@ -301,7 +373,10 @@ pub fn run(info: &'static BootInfo) {
     // Phase 1.
     doskrnl_sv_dev::set_console(con.get());
     ps::set_process_hook(&HOOKS);
-    doskrnl_drv::init(&PUBLISHER, drv_log);
+    if let Err(e) = doskrnl_drv::init(&PUBLISHER, &ROUTER, drv_log) {
+        let _ = writeln!(o, "drv: error {e}");
+        return;
+    }
     let boot = match servers() {
         Ok(ns) => ns,
         Err(e) => {
@@ -312,7 +387,7 @@ pub fn run(info: &'static BootInfo) {
     if ts::spawn(poller, 0).is_err() {
         let _ = writeln!(o, "sv: no poller");
     }
-    check::run(&mut o, &boot, info, ioapic);
+    check::run(&mut o, &boot, info, ioapic.map(|io| io.addr));
     let _ = match phase1(boot, info, map) {
         Ok(code) => writeln!(o, "boot: {SM} exited {code}"),
         Err(e) => writeln!(o, "boot: {e}"),

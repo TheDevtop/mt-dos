@@ -30,6 +30,11 @@ drivers call back through `extern "C"` functions taking raw pointers.
   gets is recorded; frees must match a record. Leaked pool and MMIO are
   taken back at unload; leaked DMA keeps the image mapped for good, since
   a device may still write there.
+- **Interrupts:** `irq.rs` raises the IRQL around a driver's isr and
+  lowers it to the value it returned. An isr or dpc runs only through
+  `Driver::enter`, like every other call, and unload masks a driver's IRQs
+  and frees their slots (step 3) before it marks the driver dead and waits
+  for the calls inside it to end.
 - **Ports:** port I/O only for ports on the driver's load-time allowlist.
 - **Trust:** Ring 0 drivers can do anything; these checks catch mistakes,
   not malice.

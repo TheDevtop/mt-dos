@@ -22,7 +22,7 @@ pub(crate) fn encode_vec(tag: u16, m: &Msg) -> Result<Vec<u8>, DosStatus> {
     Ok(buf)
 }
 
-fn rerror(tag: u16, status: DosStatus) -> Vec<u8> {
+pub(crate) fn rerror(tag: u16, status: DosStatus) -> Vec<u8> {
     encode_vec(tag, &Msg::Rerror { status, diag: "" }).unwrap_or_default()
 }
 

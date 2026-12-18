@@ -26,7 +26,7 @@ use core::ops::{Deref, DerefMut};
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, Ordering};
 
-use base_abi::{DOS_ERR_BUSY, DOS_ERR_INVALID_ARG, DOS_OK, DosStatus, MT_KIND_SYS};
+use base_abi::{DOS_ERR_BUSY, DOS_ERR_CANCELLED, DOS_ERR_INVALID_ARG, DOS_ERR_WOULD_BLOCK, DOS_OK, DosStatus, MT_KIND_SYS};
 use base_kabi::KDRV_ABI_VERSION;
 use base_proto::{ClientId, MAX_MSIZE, Msg, NO_TAG, ReqCtx, Server, decode};
 
@@ -48,7 +48,9 @@ pub trait Driver: Server + Send + Sized {
 
 static HOST: AtomicPtr<HostApi> = AtomicPtr::new(ptr::null_mut());
 
-fn host() -> Option<Host> {
+/// The kernel, once mt_driver_entry has run: for code with no Host at
+/// hand, such as an isr.
+pub fn host() -> Option<Host> {
     let p = HOST.load(Ordering::Acquire);
     // SAFETY: set once by entry from the kernel's HostApi, which stays
     // valid while the driver is loaded.
@@ -123,11 +125,60 @@ impl<D> Drop for Guard<'_, D> {
     }
 }
 
+// A request the driver answered DOS_ERR_WOULD_BLOCK: served again after
+// every later request and every wake, until it no longer blocks.
+struct Parked {
+    chan: u64,
+    ctx: ReqCtx,
+    req: Vec<u8>,
+}
+
+// The driver behind drv_ctx and its parked requests.
+struct Slot<D> {
+    d: D,
+    parked: Vec<Parked>,
+}
+
+// Replies to send once the driver's lock is let go: (chan, tag, reply).
+type Out = Vec<(u64, u16, Vec<u8>)>;
+
 /// # Safety
-/// ctx must be the Lock<D> entry made, not yet freed by on_unload.
-unsafe fn slot<'a, D>(ctx: *mut c_void) -> &'a Lock<D> {
+/// ctx must be the Lock<Slot<D>> entry made, not yet freed by on_unload.
+unsafe fn slot<'a, D>(ctx: *mut c_void) -> &'a Lock<Slot<D>> {
     // SAFETY: the caller's contract.
-    unsafe { &*(ctx as *const Lock<D>) }
+    unsafe { &*(ctx as *const Lock<Slot<D>>) }
+}
+
+fn blocked(r: &[u8]) -> bool {
+    matches!(decode(r, MAX_MSIZE), Ok((_, Msg::Rerror { status: DOS_ERR_WOULD_BLOCK, .. })))
+}
+
+// Serving one parked request can unblock another, so go round until
+// nothing moves.
+fn retry<D: Driver>(s: &mut Slot<D>, out: &mut Out) {
+    loop {
+        let mut moved = false;
+        let mut i = 0;
+        while i < s.parked.len() {
+            let r = serve::serve(&mut s.d, s.parked[i].ctx, &s.parked[i].req);
+            if blocked(&r) {
+                i += 1;
+                continue;
+            }
+            let p = s.parked.remove(i);
+            out.push((p.chan, p.ctx.tag, r));
+            moved = true;
+        }
+        if !moved {
+            return;
+        }
+    }
+}
+
+fn send_out(h: Host, out: Out) {
+    for (chan, tag, r) in out {
+        let _ = h.reply(chan, tag, &r);
+    }
 }
 
 // Replies to the driver's own requests, by tag, until call takes them. A
@@ -179,12 +230,49 @@ extern "C" fn on_msg<D: Driver>(ctx: *mut c_void, client: u64, chan: u64, tag: u
     // SAFETY: the kernel passes the drv_ctx of our vtable, and calls
     // nothing after on_unload.
     let s = unsafe { slot::<D>(ctx) };
-    let r = serve::serve(&mut *s.lock(h), ReqCtx { client: ClientId(client), tag }, req);
-    let _ = h.reply(chan, tag, &r);
+    let mut out = Out::new();
+    {
+        let mut g = s.lock(h);
+        let ctx = ReqCtx { client: ClientId(client), tag };
+        let r = serve::serve(&mut g.d, ctx, req);
+        if blocked(&r) {
+            g.parked.push(Parked { chan, ctx, req: req.to_vec() });
+        } else {
+            out.push((chan, tag, r));
+        }
+        retry(&mut g, &mut out);
+    }
+    send_out(h, out);
 }
 
-// Every request is answered before on_msg returns: nothing to flush.
-extern "C" fn on_flush(_: *mut c_void, _: u64, _: u16) {}
+// Only a parked request can still be in flight: it is answered cancelled
+// before the kernel's Rflush (20A).
+extern "C" fn on_flush<D: Driver>(ctx: *mut c_void, chan: u64, old_tag: u16) {
+    let Some(h) = host() else {
+        return;
+    };
+    // SAFETY: as in on_msg.
+    let s = unsafe { slot::<D>(ctx) };
+    let p = {
+        let mut g = s.lock(h);
+        let i = g.parked.iter().position(|p| p.chan == chan && p.ctx.tag == old_tag);
+        i.map(|i| g.parked.remove(i))
+    };
+    if p.is_some() {
+        let _ = h.reply(chan, old_tag, &serve::rerror(old_tag, DOS_ERR_CANCELLED));
+    }
+}
+
+extern "C" fn on_wake<D: Driver>(ctx: *mut c_void) {
+    let Some(h) = host() else {
+        return;
+    };
+    // SAFETY: as in on_msg.
+    let s = unsafe { slot::<D>(ctx) };
+    let mut out = Out::new();
+    retry(&mut s.lock(h), &mut out);
+    send_out(h, out);
+}
 
 extern "C" fn on_reply(_: *mut c_void, _: u64, tag: u16, resp: ByteSlice) {
     let Some(h) = host() else {
@@ -202,12 +290,12 @@ extern "C" fn on_unload<D: Driver>(ctx: *mut c_void) -> u32 {
         return DOS_ERR_INVALID_ARG;
     };
     // SAFETY: as in on_msg.
-    if let Err(e) = unsafe { slot::<D>(ctx) }.lock(h).unload() {
+    if let Err(e) = unsafe { slot::<D>(ctx) }.lock(h).d.unload() {
         return e;
     }
     // SAFETY: entry made ctx with Box::into_raw, and once on_unload
     // succeeds the kernel never enters the driver again.
-    drop(unsafe { Box::from_raw(ctx as *mut Lock<D>) });
+    drop(unsafe { Box::from_raw(ctx as *mut Lock<Slot<D>>) });
     DOS_OK
 }
 
@@ -232,14 +320,15 @@ pub unsafe fn entry<D: Driver>(host: *const HostApi, cfg: ByteSlice, out: *mut D
         Ok(d) => d,
         Err(e) => return e,
     };
-    let s = Box::into_raw(Box::new(Lock::new(d)));
+    let s = Box::into_raw(Box::new(Lock::new(Slot { d, parked: Vec::new() })));
     let vt = DriverVtable {
         abi_version: KDRV_ABI_VERSION,
         drv_ctx: s as *mut c_void,
         on_msg: on_msg::<D>,
-        on_flush,
+        on_flush: on_flush::<D>,
         on_reply,
         on_unload: on_unload::<D>,
+        on_wake: on_wake::<D>,
     };
     // SAFETY: the caller's contract.
     unsafe { out.write(vt) };

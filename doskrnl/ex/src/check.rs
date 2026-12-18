@@ -98,8 +98,7 @@ fn mmio_ok(ioapic: u32) -> bool {
         (va.0 as *mut u32).write_volatile(1);
         ((va.0 + 0x10) as *const u32).read_volatile()
     };
-    // SAFETY: nothing else uses this mapping.
-    unsafe { vm::unmap_mmio(va, 0x20) };
+    // The mapping stays: the HAL routes IRQs through it.
     v & 0xFF != 0 && v != u32::MAX
 }
 
@@ -774,6 +773,28 @@ fn fat_ok(boot: &Namespace, info: &BootInfo) -> Result<bool, DosStatus> {
     Ok(r)
 }
 
+// sys-ps2kbd.sys from the boot bundle, on IRQ 1: once this says it is
+// ready, xtask types "hi" and Enter into QEMU's keyboard, and the line
+// comes back through \dev\cons.
+fn kbd_ok(o: &mut impl Write, boot: &Namespace, info: &BootInfo) -> Result<bool, DosStatus> {
+    // SAFETY: the checks run before Phase 1 reclaims the bundle.
+    let b = Bundle::parse(unsafe { boot::bundle(info) }).map_err(|_| DOS_ERR_BAD_FORMAT)?;
+    let e = b.find("sys-ps2kbd.sys").ok_or(DOS_ERR_NOT_FOUND)?;
+    let id = doskrnl_drv::load(e.data, b"", &[0x60, 0x64])?;
+    let mut n = boot.child(ClientId(17), DOS_NS_COPY)?;
+    let r = (|| {
+        let (c, _) = n.walk("\\dev\\cons")?;
+        let r = n.open(c, OREAD).and_then(|_| {
+            let _ = writeln!(o, "kbd: ready");
+            n.read(c, 0, 64)
+        });
+        n.clunk(c)?;
+        r
+    })();
+    doskrnl_drv::unload(id, true)?;
+    Ok(r? == b"hi\n")
+}
+
 fn proc_ok(boot: &Namespace) -> Result<bool, DosStatus> {
     let child = spawn_test(boot.child(ClientId(11), DOS_NS_COPY)?, &["test", "spin"])?;
     let mut n = boot.child(ClientId(12), DOS_NS_COPY)?;
@@ -882,6 +903,14 @@ pub fn run(o: &mut impl Write, boot: &Namespace, info: &BootInfo, ioapic: Option
         }
         r => {
             let _ = writeln!(o, "drv: fat {r:?}");
+        }
+    }
+    match kbd_ok(o, boot, info) {
+        Ok(true) => {
+            let _ = writeln!(o, "drv: ps2kbd ok");
+        }
+        r => {
+            let _ = writeln!(o, "drv: ps2kbd {r:?}");
         }
     }
 }
