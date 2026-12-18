@@ -2,17 +2,14 @@
 
 ## Why `unsafe`
 
-A driver talks to the kernel through the raw C ABI of `base-kabi`: the
-`HostApi` pointer, the vtable it fills in, and its own state block from
-host pool, reached through `drv_ctx`.
+Only what `sdk_kdrv::export_kdrv!` expands to: the exported
+`mt_driver_entry`, its note sections and the call into `sdk_kdrv::entry`.
 
 ## Where
 
-`lib.rs` only: calls through `HostApi`, writing the vtable, and the
-state block.
+The `export_kdrv!(Test)` line in `lib.rs`; the driver itself is safe
+Rust over `sdk_kdrv::Host` and `base_proto::Server`.
 
 ## Invariants
 
-- The `HostApi` pointer stays valid while the driver is loaded.
-- The state block lives from `mt_driver_entry` to `on_unload`; a spin
-  flag in it lets one thread at a time touch the fid table.
+Those of `sdk/kdrv/SAFETY.md`.

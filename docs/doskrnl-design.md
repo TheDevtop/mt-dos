@@ -459,6 +459,8 @@ pub type DriverEntryFn = extern "C" fn(
 
 *Note:* `port_read_u8`/`port_write_u8` validate the port against the driver's allowlist, given to `DosLoadDriver` (e.g., `0x60`/`0x64` for `sys-ps2kbd.sys`, from `ports` in `drivers.toml`). `sdk-kdrv` wraps this raw ABI into `export_kdrv!(MyDriver);` bridging `base-proto` against the `Server` trait with `ReqCtx`.
 
+*`sdk-kdrv`:* a driver implements `base_proto::Server` and `sdk_kdrv::Driver` (`const NAME` for the note, `init(host, cfg)` which publishes its endpoints, optional `unload`). `export_kdrv!` generates the note parts, `mt_driver_entry`, the vtable, a `#[global_allocator]` on the `HostApi` pool and a `#[panic_handler]` that logs `panic: <msg>` and yields forever. One lock (spinning with `yield_thread`) serializes the driver; each request is decoded, served and answered before `on_msg` returns, so `on_flush` has nothing to do and `DOS_ERR_WOULD_BLOCK` is a plain error. `Host` wraps every `HostApi` call but `register_irq` (with `sys-ps2kbd.sys`); replies to a driver's own `send_msg` are dropped until `sys-fat.sys` adds a client call.
+
 *M1 implementation (`doskrnl-drv`):*
 * Driver code runs on the calling thread at `Passive` and may be entered by several threads at once: `on_msg` on the requester's, `on_reply` on the replier's. A driver's endpoint answers `Tversion` itself (`publish_endpoint` runs inside `mt_driver_entry`); requests before the entry returns get `DOS_ERR_BUSY`. A `Tflush` calls `on_flush`; if the old request is still unanswered it is cancelled before the `Rflush` (**20A**).
 * `reply_msg` only answers on the driver's own channels. From `Dispatch` it returns `DOS_ERR_UNSUPPORTED` until `register_irq` exists; with IRQs, replies from a DPC are queued and delivered by a `doskrnl-drv` worker thread.
@@ -470,12 +472,12 @@ pub type DriverEntryFn = extern "C" fn(
 
 `doskrnl-drv` checks: (1) `base_rtl::elf64` passes with `MT_KIND_SYS` and matching `e_machine`; (2) `kdrv_abi_version == 1`; (3) zero `DT_NEEDED`, no `PT_TLS`, no `DT_INIT_ARRAY`, `DT_RELA` `RELATIVE` only (`-z defs`); (4) packed LE `entry_offset` inside `RX` `PT_LOAD`; (5) strict $\text{W} \oplus \text{X}$, guard pages, and `flush_icache_range` before calling `entry_offset`. No `PT_INTERP`; relocations may only target writable segments. The image is built in fresh frames through the HHDM (copied, `.bss` zeroed, relocated) before any page is mapped, so no page is ever writable and executable; driver names are unique.
 
-`tgt/sys.ld` emits `entry_offset`: the driver supplies the note in two byte arrays, `.mtdrv.head` (note header, name, `kdrv_abi_version`) and `.mtdrv.tail` (`flags`, `name_len`, name), and the script places `QUAD(mt_driver_entry)` between them (`export_kdrv!` will generate both; `drv/sys/test` writes them by hand).
+`tgt/sys.ld` emits `entry_offset`: the driver supplies the note in two byte arrays, `.mtdrv.head` (note header, name, `kdrv_abi_version`) and `.mtdrv.tail` (`flags`, `name_len`, name), and the script places `QUAD(mt_driver_entry)` between them (`export_kdrv!` generates both).
 
 **M1 Out-of-Tree Ring 0 Drivers:**
 * **`sys-virtio-blk.sys` (31A):** Abstracts over both VirtIO-PCI (`amd64` QEMU) and VirtIO-MMIO (`aarch64` QEMU `virt`). Publishes `\srv\blk0`. Receives `cfg` (e.g., `transport=auto`) from Phase 1 boot bundle.
 * **`sys-fat.sys` (23B):** Talks to `\srv\blk0` via `open_channel`/`send_msg`. Includes a minimal `#![forbid(unsafe_code)]` MBR/GPT parser selecting the shared FAT32 ESP/`C:\` partition (or `part=<n>` from `cfg`/`attach_args`). Rejects reserved DOS names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with/without extension) and trailing dots/spaces (`DOS_ERR_INVALID_ARG`). Uses `query_time` for `mtime_ns`.
-* **`sys-test.sys`:** test only: publishes `\srv\test` (one file, `hello`); `test-qemu` loads it from `boot.bnd` (not boot-critical), reads it, and unloads it.
+* **`sys-test.sys`:** test only, built on `sdk-kdrv`: publishes `\srv\test` (one file, `hello`); `test-qemu` loads it from `boot.bnd` (not boot-critical), reads it, and unloads it.
 * **`sys-ps2kbd.sys` (22B — `amd64` only, `boot = false`):** Loaded by `sm.exe` from `C:\drv\sys-ps2kbd.sys`. Uses scoped `port_read_u8`/`port_write_u8` (`0x60`/`0x64`) and `register_irq(1, ...)` (routed via MADT ISO in `doskrnl-hal-fw-acpi`). Translates Set 1 scancodes (Shift/Ctrl/Alt/Enter/Backspace) to UTF-8 in a bounded ring buffer and publishes `\srv\kbd0` (fed into `\dev\cons` through `doskrnl_sv_dev::input`). Fails probe gracefully if no i8042 exists.
 
 ### 7.3 5-Step Unload Quiesce Protocol (`DosUnloadDriver`)

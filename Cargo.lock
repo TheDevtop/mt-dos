@@ -382,6 +382,11 @@ dependencies = [
 [[package]]
 name = "sdk-kdrv"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-kabi",
+ "base-proto",
+]
 
 [[package]]
 name = "sdk-std"

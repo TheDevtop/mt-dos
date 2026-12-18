@@ -12,3 +12,4 @@ bench = false
 base-abi = { path = "../../../base/abi" }
 base-kabi = { path = "../../../base/kabi" }
 base-proto = { path = "../../../base/proto" }
+sdk-kdrv = { path = "../../../sdk/kdrv" }
