@@ -51,8 +51,9 @@ Complete slices strictly in order (**Slice 0 → Slice 6**):
 - [x] `boot/vid` (`Rgbx8888`, `Bgrx8888`, `Bitmask` w/ masks, checked blitting, RAM shadow / clear-and-wrap scroll) and `boot/efi` (`bootx64.efi`, `bootaa64.efi` w/ EL2→EL1h drop & `base_rtl::fdt` UART discovery; validates `MT_KIND_KRNL` **25A** & `MTDB` UTF-8/no-dups; RAM-only HHDM + separate MMIO map; 128/256 KiB boot stack; `GetMemoryMap` retry loop resetting `map_size`, `desc_size` stepping, `EfiLoaderData` split) booting QEMU/OVMF to serial `"MT-DOS boot ok"`
 
 ### Slice 3 — Kernel Core (Layers 1–2)
-- [ ] `doskrnl-ke-ts` (static/intrusive Phase 0 init, `PerCpu`, `Irql`, global lock-rank table `10`–`255` + debug assertions, scheduler, DPCs, 4-byte-aligned `DOS_WAIT_PRIVATE` futexes **18A**, per-thread completion rings w/ submit slot reservation **17A**, `PageFaultHandler` / `SyscallHandler`)
-- [ ] `doskrnl-ke-vm` (PFN DB, reclaim `BootReclaimable` & drop identity trampoline, page tables, IRQL-gated pools, DMA align/mask/sync, MMIO, kernel bounce buffers for async I/O **17A**)
+- [ ] `doskrnl-hal-core` `SpinLock<T>` (IRQL raise/restore, global lock-rank table `10`–`255` + debug assertions)
+- [ ] `doskrnl-ke-vm` (PFN DB, reclaim `BootReclaimable` & drop identity trampoline, page tables, non-blocking non-paged kernel heap as `#[global_allocator]` via `doskrnl-ex`, kernel page faults, DMA align/mask/sync, MMIO, kernel bounce buffers for async I/O **17A**)
+- [ ] `doskrnl-ke-ts` (heap-allocated `PerCpu`, threads & queues, scheduler, DPCs, 4-byte-aligned `DOS_WAIT_PRIVATE` futexes **18A**, per-thread completion rings w/ submit slot reservation **17A**, `SyscallHandler`)
 - [ ] `doskrnl-mm` (VADs, `DosReserveRange`, `desired_addr` `DosMapView`, `DosUnmapView(addr, len)`, eager `Tread` COW file-backed sections **13A**, `DosMapRing`, `dos.dll` cache slot, reserved `BackingPager` hook per **4A**)
 - [ ] `doskrnl-msg` (auto `Tversion`, `ReqCtx` + `(client, fid)`/`(client, tag)` remapping, ordered `Tflush` settling `old_tag` before `Rflush` **20A**, opaque `section_id` `Tring`/`Rring`, queue/`msize` bounds)
 - [ ] `doskrnl-ns` (split refcounted `MountTable` w/ `root_fid` clone on `DOS_NS_COPY` from per-process `ProcessIoState` w/ original-case `cwd` & `drive_cwds` **19A**, reject `/` & `\0`, `..` clamping, ASCII case folding **2A**, unions + `DOS_BIND_CREATE` `MCREATE`, snapshot `DosBind`, `Tcreate` `dir_fid` clone, `Tremove` always clunks + unit tests)
@@ -62,7 +63,7 @@ Complete slices strictly in order (**Slice 0 → Slice 6**):
 - [ ] Built-in `#![forbid(unsafe_code)]` servers: `doskrnl-sv-{srv,proc,env,vol,dev,pipe}` (incl. `ReqCtx::client` scoping in `\env\` & `\vol\`, `DosPostSrv` pipe-post support in `\srv\` **15A**, `ConsoleInputHook` merging `COM1` RX + `\srv\kbd0` in `\dev\cons` **22B**, `KdrvControlHook`)
 - [ ] `doskrnl-sv-net` (`doskrnl-ke-vm` edge, `NetDeviceHook`, `NetEngine` trait + audited `smoltcp` Option Y **24A**, loopback/stub only in M1)
 - [ ] `doskrnl-drv` (**9C** checks, packed LE `entry_offset`, `DriverId` resource & port-I/O allowlist tracker **22B**, $\text{W} \oplus \text{X}$ + guard pages, `flush_icache_range`, 5-step unload quiesce w/ `on_flush`)
-- [ ] `doskrnl-ex` (Phase 0/1 boot order, wire `PageFaultHandler`, `SyscallHandler`, `EndpointPublisher`, `KdrvControlHook`, `ConsoleInputHook`, `NetDeviceHook`; load `boot.bnd` drivers, mount `C:\`, cache `C:\lib\dos.dll`, bind `\lib\`, reclaim `BootBundle`, spawn `C:\sys\sm.exe` read-only with `DOS_CAP_ALL`)
+- [ ] `doskrnl-ex` (Phase 0/1 boot order, `#[global_allocator]`, route page faults to `doskrnl-ke-vm`, wire `SyscallHandler`, `EndpointPublisher`, `KdrvControlHook`, `ConsoleInputHook`, `NetDeviceHook`; load `boot.bnd` drivers, mount `C:\`, cache `C:\lib\dos.dll`, bind `\lib\`, reclaim `BootBundle`, spawn `C:\sys\sm.exe` read-only with `DOS_CAP_ALL`)
 - [ ] `sdk/kdrv` (`export_kdrv!` bridging `base-proto` / `ReqCtx`)
 - [ ] Out-of-tree M1 drivers (static `compiler_builtins` + `#[panic_handler]`):
   - [ ] `sys-virtio-blk.sys` (VirtIO-PCI on `amd64` + VirtIO-MMIO on `aarch64` **31A**)

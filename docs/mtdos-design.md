@@ -171,8 +171,8 @@ doskrnl/                        # Kernel workspace -> outputs doskrnl.exe
   msg/        (doskrnl-msg)         # Layer 2: tagged T/R routing, fid/tag remap, Flush
   mm/         (doskrnl-mm)  # Layer 2: VADs, reserve/map, COW, BackingPager hook
   ke/
-    vm/       (doskrnl-ke-vm)     # Layer 1: PFN DB, page tables, pools, DMA/MMIO
-    ts/       (doskrnl-ke-ts)          # Layer 1: scheduler, IRQL, DPCs, futex wait queues
+    vm/       (doskrnl-ke-vm)   # Layer 1a: PFN DB, page tables, kernel heap, DMA/MMIO
+    ts/       (doskrnl-ke-ts)   # Layer 1b: scheduler, DPCs, futex wait queues
   hal/                          # Layer 0: CPU, Platform & Firmware abstraction
     core/     (doskrnl-hal-core)         # Traits & arch-neutral types only
     cpu/
@@ -272,8 +272,8 @@ xtask/                          # Host build/validation CLI (runs with host std)
 | **0d** | `doskrnl-hal-cpu-{amd64,aarch64}` | `doskrnl/hal/cpu/*` | `doskrnl-hal-core`, `base-bootabi`, `base-abi` | Minimal audited (`SAFETY.md`) |
 | **0d** | `doskrnl-hal-fw-{acpi,dt}` | `doskrnl/hal/fw/*` | `doskrnl-hal-core`, `base-bootabi`, `base-rtl`, `base-abi` | Minimal audited (`SAFETY.md`) |
 | **0d** | `doskrnl-hal-plat-{pc,vm,rpi}` | `doskrnl/hal/plat/*` | `doskrnl-hal-core`, `base-bootabi`, `base-abi`, matching `fw/*` | Minimal audited (`SAFETY.md`) |
-| **1a** | `doskrnl-ke-ts` | `doskrnl/ke/ts` | `doskrnl-hal-core`, `base-abi`, `base-rtl` | Minimal audited (`SAFETY.md`) |
-| **1b** | `doskrnl-ke-vm` | `doskrnl/ke/vm` | `doskrnl-ke-ts`, `doskrnl-hal-core`, `base-bootabi`, `base-abi`, `base-rtl` | Minimal audited (`SAFETY.md`) |
+| **1a** | `doskrnl-ke-vm` | `doskrnl/ke/vm` | `doskrnl-hal-core`, `base-bootabi`, `base-abi`, `base-rtl` | Minimal audited (`SAFETY.md`) |
+| **1b** | `doskrnl-ke-ts` | `doskrnl/ke/ts` | `doskrnl-ke-vm`, `doskrnl-hal-core`, `base-abi`, `base-rtl` | Minimal audited (`SAFETY.md`) |
 | **2a** | `doskrnl-mm` | `doskrnl/mm` | `doskrnl-ke-vm`, `doskrnl-ke-ts`, `doskrnl-hal-core`, `base-abi`, `base-rtl` | Minimal audited (`SAFETY.md`) |
 | **2b** | `doskrnl-msg` | `doskrnl/msg` | `base-proto`, `base-ring`, `doskrnl-ke-vm`, `doskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
 | **2c** | `doskrnl-ns` | `doskrnl/ns` | `doskrnl-msg`, `base-proto`, `doskrnl-ke-vm`, `doskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
@@ -335,7 +335,7 @@ Every crate containing `unsafe` **MUST** provide:
 | `base/{abi,bootabi,proto,rtl}`, `doskrnl/{msg,ns,ps}`, `doskrnl/sv/*` (incl. `pipe`, `net`), `usr/*` | **NO** (`forbid`) | Safe bounds-checked Rust only. Third-party `smoltcp` + transitives (Option Y) audited explicitly via `cargo xtask check-safety` (**24A**). |
 | `base/ring` (`base-ring`) | Yes (isolated) | Atomic `Acquire`/`Release` ordering, single-snapshot head/tail index reads before masking, power-of-two size checks, `SAFETY.md`. |
 | `doskrnl/hal/*` | Yes (isolated) | Typed `PhysAddr`/`VirtAddr`, `Irql` LIFO restore, nested `with_user_access` (SMAP/PAN + lower-half VA bounds + fault-fixup table), `SAFETY.md`. |
-| `doskrnl/ke/{ts,vm}`, `doskrnl/mm` | Yes (isolated) | IRQL-gated pool allocators, global lock-rank assertions (**5A**), PFN refcounts, bounce buffers for async I/O (**17A**), `SAFETY.md`. |
+| `doskrnl/ke/{ts,vm}`, `doskrnl/mm` | Yes (isolated) | Non-blocking kernel heap, global lock-rank assertions (**5A**), PFN refcounts, bounce buffers for async I/O (**17A**), `SAFETY.md`. |
 | `doskrnl/drv`, `base/kabi`, `sdk/kdrv` | Yes (isolated) | `#[repr(C)]` boundary, `DriverId` resource tracker, scoped port I/O allowlist (**22B**), 5-step quiesce before unmap, `SAFETY.md`. |
 | `doskrnl/ex` | Entry/boot only | Static Phase 0/1 wiring; delegate all logic to safe submodules. |
 | `dosdll/{sys,rt,ldr,dll}`, `sdk/{std,udrv}` | FFI/asm/loader only | Validated ELF64 phdrs, $\text{W} \oplus \text{X}$ protection, `DosBuf`/`DosMutBuf` checked slice reconstruction, `SAFETY.md`. |

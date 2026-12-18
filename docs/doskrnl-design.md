@@ -40,9 +40,9 @@ In addition to all global rules in `mtdos-design.md`, `doskrnl.exe` and its Ring
 
 | Layer | Crates | Responsibility | `unsafe` Policy |
 | :--- | :--- | :--- | :--- |
-| **Layer 0c–0d** | `doskrnl-hal-core`, `doskrnl-hal-cpu-{amd64,aarch64}`, `doskrnl-hal-fw-{acpi,dt}`, `doskrnl-hal-plat-{pc,vm,rpi}` | CPU, Platform & Firmware traits; `base-bootabi` consumer; MADT ISO (**22B**), `base_rtl::fdt` (**31A**), COM1 RX (**22B**) | Minimal audited (`SAFETY.md`) |
-| **Layer 1a** | `doskrnl-ke-ts` (`doskrnl/ke/ts`) | `PerCpu` scheduler (static/intrusive pre-alloc init), `Irql`, DPC queues, global lock ranks, private futexes (**18A**), per-thread completion rings (**17A**) | Minimal audited (`SAFETY.md`) |
-| **Layer 1b** | `doskrnl-ke-vm` (`doskrnl/ke/vm`) | PFN DB, page tables, non-paged/paged pools, DMA (align/mask/sync), MMIO, async bounce buffers (**17A**) | Minimal audited (`SAFETY.md`) |
+| **Layer 0c–0d** | `doskrnl-hal-core`, `doskrnl-hal-cpu-{amd64,aarch64}`, `doskrnl-hal-fw-{acpi,dt}`, `doskrnl-hal-plat-{pc,vm,rpi}` | CPU, Platform & Firmware traits; `Irql` spinlocks + global lock-rank checks; `base-bootabi` consumer; MADT ISO (**22B**), `base_rtl::fdt` (**31A**), COM1 RX (**22B**) | Minimal audited (`SAFETY.md`) |
+| **Layer 1a** | `doskrnl-ke-vm` (`doskrnl/ke/vm`) | PFN DB, page tables, non-blocking kernel heap (the kernel's global allocator), DMA (align/mask/sync), MMIO, async bounce buffers (**17A**) | Minimal audited (`SAFETY.md`) |
+| **Layer 1b** | `doskrnl-ke-ts` (`doskrnl/ke/ts`) | `PerCpu` scheduler (heap-allocated threads and queues), DPC queues, private futexes (**18A**), per-thread completion rings (**17A**) | Minimal audited (`SAFETY.md`) |
 | **Layer 2a** | `doskrnl-mm` (`doskrnl/mm`) | User VADs, `DosReserveRange` (**13A**), eager `Tread` COW file-backed sections (**13A**), `dos.dll` cache, `BackingPager` hook | Minimal audited (`SAFETY.md`) |
 | **Layer 2b** | `doskrnl-msg` (`doskrnl/msg`) | Tagged `base-proto` routing, `ReqCtx`, `fid`/`tag` remapping (**20A**), ordered `Tflush`, auto `Tversion` | `#![forbid(unsafe_code)]` |
 | **Layer 2c** | `doskrnl-ns` (`doskrnl/ns`) | Refcounted `MountTable` + per-process `ProcessIoState` (**19A**), union dirs, `MCREATE`, `/` rejection, 5-step walk | `#![forbid(unsafe_code)]` |
@@ -55,7 +55,6 @@ In addition to all global rules in `mtdos-design.md`, `doskrnl.exe` and its Ring
 
 | Lower Crate (defines trait) | Trait Name | Higher Crate (implements) | Purpose |
 | :--- | :--- | :--- | :--- |
-| `doskrnl-ke-ts` | `PageFaultHandler` | `doskrnl-ke-vm` | Dispatches CPU page faults to VMM without `ke -> vm` edge. |
 | `doskrnl-ke-ts` | `SyscallHandler` | `doskrnl-ex` | Routes trapped `Dos*` calls without `ke -> ps/ns/msg` edges. |
 | `doskrnl-mm` | `BackingPager` | *(Phase 2 FS bridge)* | Reserved hook for unified page-cache paging (**4A**; unused in M1 per **13A**). |
 | `doskrnl-drv` | `EndpointPublisher` | `doskrnl-sv-srv` (wired in `doskrnl-ex`) | Publishes loaded `sys-*.sys` channel into `\srv\<name>`. |
@@ -146,12 +145,13 @@ pub trait HalCpu: HalCpuCore {
 
 ---
 
-## 4. Layer 1: Executive Core & Memory Core
+## 4. Layer 1: Memory Core & Executive Core
 
-### 4.1 Scheduler, IRQL, Global Lock Ranks & Async Rings (`doskrnl-ke-ts`)
+`doskrnl-ke-vm` sits directly on the HAL and comes up first; `doskrnl-ke-ts` builds on it and allocates freely.
 
-* **Pre-allocator Phase 0 init:** `doskrnl-ke-ts` runs *before* `doskrnl-ke-vm`, so Phase 0 uses intrusive lists and fixed static storage (zero heap allocation).
-* **Single-core M1, SMP-ready structs (5A):** Store scheduler queues inside `PerCpu` indexed by `current_cpu_id()`.
+### 4.1 Locks & Global Lock Ranks (`doskrnl-hal-core`)
+
+* `doskrnl-hal-core` provides `SpinLock<T>`: acquiring raises to the lock's `Irql` through `HalCpuCore` and, in debug builds, checks the lock's rank against the ranks this CPU already holds. Every kernel crate uses it, so the memory core needs nothing above the HAL.
 * **Global Lock-Rank Table (acquire strictly ascending; debug assertions panic on violation):**
 
 | Rank | Subsystem Lock | Max `Irql` | Notes |
@@ -160,22 +160,25 @@ pub trait HalCpu: HalCpuCore {
 | `20` | `doskrnl-msg` channel & `fid`/`tag` remap tables | `Passive` | Never calls back into `doskrnl-ps` |
 | `30` | `doskrnl-drv` registry & unload drain | `Passive` | Quiesce waits outside held lower locks |
 | `40` | `doskrnl-mm` VAD & section tables | `Passive` | Calls down to `doskrnl-ke-vm` |
-| `50` | `doskrnl-ke-vm` pool allocator | `Dispatch` (non-paged) / `Passive` (paged) | Non-paged pool safe at `Dispatch` |
-| `60` | `doskrnl-ke-vm` PFN database & page tables | `Dispatch` | Frame allocation/free |
-| `70` | `doskrnl-ke-ts` scheduler runqueues & futex buckets | `Dispatch` | Short critical sections |
+| `50` | `doskrnl-ke-ts` scheduler runqueues & futex buckets | `Dispatch` | Short critical sections; may allocate |
+| `60` | `doskrnl-ke-vm` kernel heap | `Dispatch` | Never blocks or wakes threads |
+| `70` | `doskrnl-ke-vm` PFN database & page tables | `Dispatch` | Frame allocation/free |
 | `80` | `doskrnl-hal-core` IRQ routing table | `Device` | Masks/dispatches vectors |
 | `255` | `EarlyConsole` / panic log leaf lock | `High` | Leaf only — never acquires any other lock |
-
-* **Futex queues (18A):** Require 4-byte alignment (else `DOS_ERR_INVALID_ARG`). Key by `(AddressSpaceId, va)` when `flags == DOS_WAIT_PRIVATE`; return `DOS_ERR_UNSUPPORTED` for `DOS_WAIT_SHARED` in M1. Document spurious wakeups cleanly (callers loop checking `*addr == expected`).
-* **Per-thread completion ring (6A / 17A):** Bounded ring per thread storing 32-byte `DosCompletion`s drained by `DosWaitMany`. Submitting `DosReadAsync`/`DosWriteAsync` **reserves a slot up front** (returning `DOS_ERR_WOULD_BLOCK` if full) and skips currently in-flight/reserved `u16` tags to prevent wraparound collisions.
 
 ### 4.2 Core Memory Management (`doskrnl-ke-vm`)
 
 * Maintains PFN DB (consuming `BootMemoryRegion` kinds; reclaims `BootReclaimable` after Phase 0 and `BootBundle` after Phase 1 mounts `C:\`), removes the bootloader's temporary identity trampoline page in Phase 0, and drives page tables via `doskrnl-hal-core`.
-* Provides IRQL-gated **non-paged** and **paged** kernel pools.
+* Provides the kernel heap: one **non-paged** pool, usable up to `Irql::Dispatch`. It never blocks or calls the scheduler; when frames run out it fails with `DOS_ERR_NO_MEM`. `doskrnl-ex` registers it as the `#[global_allocator]`, so every kernel crate uses `alloc` (`Box`, `Vec`, `BTreeMap`, `Arc`). A blocking **paged** pool is deferred to Phase 2 with `BackingPager` in `doskrnl-mm` (**4A**).
 * Allocates contiguous **DMA** buffers honoring `align`, `max_phys` (`DmaConstraints`), and cache maintenance (`clean_dcache_range` / `inv_dcache_range` for non-coherent ARM in M2, **21A**).
 * Provides **kernel bounce buffers** for in-flight async I/O (**17A**) so `DosUnmapView`/`DosProtectView` during an async read/write never causes kernel use-after-unmap.
-* Implements `doskrnl-ke-ts::PageFaultHandler`. The boot-time virtual layout (`KERNEL_VIRT_BASE`, `HHDM_BASE`, `MMIO_BASE` with MMIO at `MMIO_BASE + phys`, `BOOT_STACK_TOP`) is shared with the bootloader and lives in `base-bootabi`; any further kernel windows (e.g. the `sys-*.sys` driver window) live in `doskrnl/hal/cpu/*`.
+* Handles kernel page faults; `doskrnl-ex` routes the HAL's page-fault trap to it directly (no hook). The boot-time virtual layout (`KERNEL_VIRT_BASE`, `HHDM_BASE`, `MMIO_BASE` with MMIO at `MMIO_BASE + phys`, `BOOT_STACK_TOP`) is shared with the bootloader and lives in `base-bootabi`; any further kernel windows (e.g. the `sys-*.sys` driver window) live in `doskrnl/hal/cpu/*`.
+
+### 4.3 Scheduler, DPCs, Futexes & Async Rings (`doskrnl-ke-ts`)
+
+* **Single-core M1, SMP-ready structs (5A):** Store scheduler queues inside `PerCpu` indexed by `current_cpu_id()`. Threads, `PerCpu` blocks and queues are ordinary heap objects: the heap exists before the scheduler starts.
+* **Futex queues (18A):** Require 4-byte alignment (else `DOS_ERR_INVALID_ARG`). Key by `(AddressSpaceId, va)` when `flags == DOS_WAIT_PRIVATE`; return `DOS_ERR_UNSUPPORTED` for `DOS_WAIT_SHARED` in M1. Document spurious wakeups cleanly (callers loop checking `*addr == expected`).
+* **Per-thread completion ring (6A / 17A):** Bounded ring per thread storing 32-byte `DosCompletion`s drained by `DosWaitMany`. Submitting `DosReadAsync`/`DosWriteAsync` **reserves a slot up front** (returning `DOS_ERR_WOULD_BLOCK` if full) and skips currently in-flight/reserved `u16` tags to prevent wraparound collisions.
 
 ---
 
@@ -345,7 +348,7 @@ pub struct HostApi {
     pub host_ctx: *mut core::ffi::c_void,
 
     /* Pool, MMIO & DMA (21A) */
-    pub alloc: extern "C" fn(ctx: *mut core::ffi::c_void, size: usize, align: usize, non_paged: bool) -> *mut u8,
+    pub alloc: extern "C" fn(ctx: *mut core::ffi::c_void, size: usize, align: usize, non_paged: bool) -> *mut u8, // non_paged ignored in M1: all pool is non-paged
     pub dealloc: extern "C" fn(ctx: *mut core::ffi::c_void, ptr: *mut u8, size: usize, align: usize),
     pub map_mmio: extern "C" fn(ctx: *mut core::ffi::c_void, phys: u64, len: usize, out_va: *mut *mut u8) -> u32,
     pub unmap_mmio: extern "C" fn(ctx: *mut core::ffi::c_void, va: *mut u8, len: usize) -> u32,
@@ -430,7 +433,7 @@ pub type DriverEntryFn = extern "C" fn(
 ## 8. Boot Sequence & Kernel Initialization (`boot/efi` -> `doskrnl/ex`)
 
 1. **UEFI Bootloader (`bootx64.efi` / `bootaa64.efi`):** Validates `doskrnl.exe` (`MT_KIND_KRNL`) + `boot.bnd` (`sys-virtio-blk.sys`, `sys-fat.sys`), separates RAM HHDM and MMIO maps, exits boot services, jumps with `BootInfo`.
-2. **Phase 0 (`doskrnl-ex`):** Initialize `doskrnl-hal-core` (`early_console` TX/RX up first) -> `doskrnl-ke-ts` (static/intrusive init, no heap) -> `doskrnl-ke-vm` (wire `PageFaultHandler`, remove identity trampoline, reclaim `BootReclaimable`) -> `doskrnl-mm` -> `doskrnl-msg` -> `doskrnl-ns` -> `doskrnl-ps`.
+2. **Phase 0 (`doskrnl-ex`):** Initialize `doskrnl-hal-core` (`early_console` TX/RX up first) -> `doskrnl-ke-vm` (PFN DB from the `BootInfo` memory map, remove identity trampoline, reclaim `BootReclaimable`, start the heap; route page faults to it) -> `doskrnl-ke-ts` (`PerCpu`, scheduler, DPCs on the heap) -> `doskrnl-mm` -> `doskrnl-msg` -> `doskrnl-ns` -> `doskrnl-ps`.
 3. **Phase 1 (`doskrnl-ex`):**
    * Wire `SyscallHandler`.
    * Initialize `doskrnl-drv` + built-in servers (`\proc\`, `\env\`, `\srv\`, `\vol\`, `\pipe\`, `\dev\`, `\net\`) and wire `EndpointPublisher`, `KdrvControlHook`, `ConsoleInputHook`, `NetDeviceHook`.
