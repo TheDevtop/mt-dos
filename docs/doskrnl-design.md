@@ -112,6 +112,11 @@ pub trait HalCpuCore: Sync {
     unsafe fn port_read_u8(&self, port: u16) -> Result<u8, DosStatus>;
     /// # Safety: Caller MUST verify port belongs to driver's allowlist.
     unsafe fn port_write_u8(&self, port: u16, val: u8) -> Result<(), DosStatus>;
+    /// PCI config space, width 1/2/4 at offset < 256 (amd64: 0xCF8/0xCFC under a rank-85
+    /// lock; DOS_ERR_UNSUPPORTED on aarch64 until ECAM).
+    fn pci_read_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8) -> Result<u32, DosStatus>;
+    /// # Safety: Caller MUST be entitled to the function (writes reprogram BARs, bus mastering).
+    unsafe fn pci_write_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8, val: u32) -> Result<(), DosStatus>;
 
     /// Nanoseconds since clock calibration (amd64: TSC calibrated against the PIT).
     fn monotonic_ns(&self) -> u64;
@@ -194,6 +199,7 @@ pub fn cpu() -> &'static dyn HalCpuCore;
 | `60` | `doskrnl-ke-vm` kernel heap | `Dispatch` | Never blocks or wakes threads |
 | `70` | `doskrnl-ke-vm` PFN database & page tables | `Dispatch` | Frame allocation/free |
 | `80` | `doskrnl-hal-core` IRQ routing table | `Device` | Masks/dispatches vectors |
+| `85` | `doskrnl-hal-cpu-amd64` PCI config address/data pair | `Device` | Leaf: one config access |
 | `90` | `doskrnl-ke-ts` per-CPU DPC queues | `Device` | Fixed-size: ISRs queue DPCs and cannot allocate |
 | `255` | `EarlyConsole` / panic log leaf lock | `High` | Leaf only — never acquires any other lock |
 
@@ -465,7 +471,7 @@ pub type DriverEntryFn = extern "C" fn(
 * Driver code runs on the calling thread at `Passive` and may be entered by several threads at once: `on_msg` on the requester's, `on_reply` on the replier's. A driver's endpoint answers `Tversion` itself (`publish_endpoint` runs inside `mt_driver_entry`); requests before the entry returns get `DOS_ERR_BUSY`. A `Tflush` calls `on_flush`; if the old request is still unanswered it is cancelled before the `Rflush` (**20A**).
 * `reply_msg` only answers on the driver's own channels. From `Dispatch` it returns `DOS_ERR_UNSUPPORTED` until `register_irq` exists; with IRQs, replies from a DPC are queued and delivered by a `doskrnl-drv` worker thread.
 * A driver is a client as `ClientId(1 << 63 | id)`. `send_msg` takes whole messages with the driver's own fids and tags; `doskrnl-msg` maps them to channel-unique ones and the reply comes back to `on_reply` with the driver's tag. Replies that arrive while the entry still runs are held until it returns.
-* `pci_find`, `pci_read_cfg`, `pci_write_cfg` and `register_irq` return `DOS_ERR_UNSUPPORTED` until the HAL gains PCI config access (with `sys-virtio-blk.sys`) and IOAPIC routing (with `sys-ps2kbd.sys`). `query_time` gives unix time `0` (no wall clock yet).
+* `pci_*` go through the HAL's config access (segment 0 only, offsets below 256; any function, as Ring 0 drivers are trusted); `pci_find` scans every bus, device and function per call and returns the `index`'th whose class code matches under `class_mask`. On aarch64 they return `DOS_ERR_UNSUPPORTED`. `register_irq` returns `DOS_ERR_UNSUPPORTED` until IOAPIC routing (with `sys-ps2kbd.sys`). `query_time` gives unix time `0` (no wall clock yet).
 * `\dev\kdrv\ctl` reads one `<id> <name> <state>` line per driver and takes `unload <id>` or `unload <id> force`; `\dev\kdrv\<name>\stats` reads `<id> <state> <inflight> <fids> <pool> <mmio> <dma>` (bytes). States: `loading`, `running`, `unloading`, `dead`, `leaked`.
 
 ### 7.2 `.sys` MVP Verification Checklist (9C) & M1 Driver Notes
@@ -475,7 +481,7 @@ pub type DriverEntryFn = extern "C" fn(
 `tgt/sys.ld` emits `entry_offset`: the driver supplies the note in two byte arrays, `.mtdrv.head` (note header, name, `kdrv_abi_version`) and `.mtdrv.tail` (`flags`, `name_len`, name), and the script places `QUAD(mt_driver_entry)` between them (`export_kdrv!` generates both).
 
 **M1 Out-of-Tree Ring 0 Drivers:**
-* **`sys-virtio-blk.sys` (31A):** Abstracts over both VirtIO-PCI (`amd64` QEMU) and VirtIO-MMIO (`aarch64` QEMU `virt`). Publishes `\srv\blk0`. Receives `cfg` (e.g., `transport=auto`) from Phase 1 boot bundle.
+* **`sys-virtio-blk.sys` (31A):** Abstracts over both VirtIO-PCI (`amd64` QEMU) and VirtIO-MMIO (`aarch64` QEMU `virt`). Publishes `\srv\blk0`. Receives `cfg` (e.g., `transport=auto`) from Phase 1 boot bundle. M1: the first virtio-blk on PCI (class `01:00`, vendor `0x1AF4`, device `0x1001`/`0x1042`), virtio 1.x modern transport, one 8-entry split virtqueue, polled (no IRQs), one request at a time through a 64 KiB DMA bounce buffer, 5 s timeout. `cfg` is `transport=auto` or `transport=pci`; the MMIO transport and its discovery come with the aarch64 kernel (M2). `\srv\blk0` is a root holding `data`, the whole disk (stat size = capacity; read-only if the device says so): reads and writes start on a 512-byte sector, a read's count is cut to whole sectors, a write's must be whole. Unload resets the device before freeing its DMA.
 * **`sys-fat.sys` (23B):** Talks to `\srv\blk0` via `open_channel`/`send_msg`. Includes a minimal `#![forbid(unsafe_code)]` MBR/GPT parser selecting the shared FAT32 ESP/`C:\` partition (or `part=<n>` from `cfg`/`attach_args`). Rejects reserved DOS names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with/without extension) and trailing dots/spaces (`DOS_ERR_INVALID_ARG`). Uses `query_time` for `mtime_ns`.
 * **`sys-test.sys`:** test only, built on `sdk-kdrv`: publishes `\srv\test` (one file, `hello`); `test-qemu` loads it from `boot.bnd` (not boot-critical), reads it, and unloads it.
 * **`sys-ps2kbd.sys` (22B — `amd64` only, `boot = false`):** Loaded by `sm.exe` from `C:\drv\sys-ps2kbd.sys`. Uses scoped `port_read_u8`/`port_write_u8` (`0x60`/`0x64`) and `register_irq(1, ...)` (routed via MADT ISO in `doskrnl-hal-fw-acpi`). Translates Set 1 scancodes (Shift/Ctrl/Alt/Enter/Backspace) to UTF-8 in a bounded ring buffer and publishes `\srv\kbd0` (fed into `\dev\cons` through `doskrnl_sv_dev::input`). Fails probe gracefully if no i8042 exists.

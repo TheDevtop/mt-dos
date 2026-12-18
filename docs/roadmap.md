@@ -66,7 +66,7 @@ Complete slices strictly in order (**Slice 0 → Slice 6**):
 - [x] `doskrnl-ex` (Phase 0/1 boot order, `#[global_allocator]`, route page faults to `doskrnl-ke-vm`, wire `SyscallHandler`, `EndpointPublisher`, `ProcessHook`, mount `\dev\kdrv`, poller (COM1 + `\net\` ticks); load `boot.bnd` drivers, mount `C:\`, cache `C:\lib\dos.dll`, bind `\lib\`, reclaim `BootBundle`, spawn `C:\sys\sm.exe` read-only with `DOS_CAP_ALL`; self-checks before the boot drivers, `boot: <step>: <error>` and halt on failure)
 - [x] `sdk/kdrv` (`export_kdrv!` bridging `base-proto` / `ReqCtx`: `Driver` trait over `Server`, note + entry + vtable, pool `#[global_allocator]`, logging `#[panic_handler]`, safe `Host` over `HostApi` but IRQs; `sys-test.sys` ported)
 - [ ] Out-of-tree M1 drivers (static `compiler_builtins` + `#[panic_handler]`):
-  - [ ] `sys-virtio-blk.sys` (VirtIO-PCI on `amd64` + VirtIO-MMIO on `aarch64` **31A**; brings HAL PCI config access and `HostApi` `pci_*`)
+  - [x] `sys-virtio-blk.sys` (VirtIO-PCI on `amd64` + VirtIO-MMIO on `aarch64` **31A**; brings HAL PCI config access and `HostApi` `pci_*`; M1: modern PCI transport, polled, `\srv\blk0\data`; MMIO transport with the aarch64 kernel in M2; `test-qemu` disk on `virtio-blk-pci`)
   - [ ] `sys-fat.sys` (channel IPC to `\srv\blk0`, minimal MBR/GPT parser for shared GPT FAT32 image **23B**, `query_time` `mtime_ns`, reserved DOS name rejection)
   - [ ] `sys-ps2kbd.sys` (`amd64` only, `boot = false`, scoped port `0x60`/`0x64` + IRQ 1 via MADT ISO, Set 1 → UTF-8 → `\srv\kbd0` fed into `\dev\cons`, graceful probe failure on headless **22B**; brings IOAPIC routing, `register_irq` and `reply_msg` from DPCs)
 

@@ -215,20 +215,62 @@ extern "C" fn h_port_write_u8(ctx: *mut c_void, port: u16, val: u8) -> u32 {
     status(unsafe { cpu().port_write_u8(port, val) })
 }
 
-// PCI and IRQs arrive with the drivers needing them (sys-virtio-blk,
-// sys-ps2kbd) and their HAL support.
-extern "C" fn h_pci_find(_: *mut c_void, _: u32, _: u32, _: u32, _: *mut PciAddr) -> u32 {
-    DOS_ERR_UNSUPPORTED
+// PCI config space through the HAL. A Ring 0 driver is trusted with any
+// function; only segment 0 exists.
+fn pci_find(class: u32, mask: u32, index: u32) -> Result<PciAddr, DosStatus> {
+    let c = cpu();
+    let mut n = 0;
+    for bus in 0..=255u8 {
+        for dev in 0..32u8 {
+            for func in 0..8u8 {
+                if c.pci_read_cfg(bus, dev, func, 0, 2)? == 0xFFFF {
+                    if func == 0 {
+                        break;
+                    }
+                    continue;
+                }
+                if (c.pci_read_cfg(bus, dev, func, 8, 4)? >> 8) & mask == class & mask {
+                    if n == index {
+                        return Ok(PciAddr { seg: 0, bus, dev, func });
+                    }
+                    n += 1;
+                }
+                // Header type bit 7: the device has functions past 0.
+                if func == 0 && c.pci_read_cfg(bus, dev, 0, 0x0E, 1)? & 0x80 == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    Err(DOS_ERR_NOT_FOUND)
 }
 
-extern "C" fn h_pci_read_cfg(_: *mut c_void, _: PciAddr, _: u16, _: u8, _: *mut u32) -> u32 {
-    DOS_ERR_UNSUPPORTED
+extern "C" fn h_pci_find(_: *mut c_void, class_code: u32, class_mask: u32, index: u32, out_addr: *mut PciAddr) -> u32 {
+    status(pci_find(class_code, class_mask, index).and_then(|a| put(out_addr, a)))
 }
 
-extern "C" fn h_pci_write_cfg(_: *mut c_void, _: PciAddr, _: u16, _: u8, _: u32) -> u32 {
-    DOS_ERR_UNSUPPORTED
+fn cfg_offset(addr: &PciAddr, offset: u16) -> Result<u8, DosStatus> {
+    if addr.seg != 0 {
+        return Err(DOS_ERR_NOT_FOUND);
+    }
+    u8::try_from(offset).map_err(|_| DOS_ERR_INVALID_ARG)
 }
 
+extern "C" fn h_pci_read_cfg(_: *mut c_void, addr: PciAddr, offset: u16, width: u8, out_val: *mut u32) -> u32 {
+    let r = cfg_offset(&addr, offset).and_then(|o| cpu().pci_read_cfg(addr.bus, addr.dev, addr.func, o, width));
+    status(r.and_then(|v| put(out_val, v)))
+}
+
+extern "C" fn h_pci_write_cfg(_: *mut c_void, addr: PciAddr, offset: u16, width: u8, val: u32) -> u32 {
+    let o = match cfg_offset(&addr, offset) {
+        Ok(o) => o,
+        Err(e) => return e,
+    };
+    // SAFETY: Ring 0 drivers are trusted with the devices they drive.
+    status(unsafe { cpu().pci_write_cfg(addr.bus, addr.dev, addr.func, o, width, val) })
+}
+
+// IRQs arrive with sys-ps2kbd and IOAPIC routing.
 extern "C" fn h_register_irq(_: *mut c_void, _: u32, _: IsrFn, _: DpcFn, _: *mut c_void) -> u32 {
     DOS_ERR_UNSUPPORTED
 }

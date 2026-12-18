@@ -196,9 +196,9 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
 
 const MTDB_FLAG_BOOT_CRITICAL: u32 = 1;
 
-// What the boot must print, in order. Phase 1 stops at the first boot
-// driver until sys-virtio-blk.sys is written.
-const EXPECT: [&str; 28] = [
+// What the boot must print, in order. Phase 1 stops at sys-fat.sys
+// until it is written.
+const EXPECT: [&str; 30] = [
     "MT-DOS boot ok",
     "doskrnl ok",
     "hal: gdt idt ok",
@@ -226,7 +226,9 @@ const EXPECT: [&str; 28] = [
     "sv: proc ok",
     "sv: net ok",
     "drv: load unload ok",
-    "boot: sys-virtio-blk.sys: error ",
+    "drv: virtio-blk ok",
+    "sys-virtio-blk: blk0: ",
+    "boot: sys-fat.sys: error ",
 ];
 
 pub fn test_qemu(root: &Path) -> Result<(), String> {
@@ -244,7 +246,8 @@ pub fn test_qemu(root: &Path) -> Result<(), String> {
         .arg("-drive")
         .arg(format!("if=pflash,format=raw,file={}", vars.display()))
         .arg("-drive")
-        .arg(format!("format=raw,file={}", disk.display()))
+        .arg(format!("if=none,id=disk,format=raw,file={}", disk.display()))
+        .args(["-device", "virtio-blk-pci,drive=disk"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()

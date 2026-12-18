@@ -108,6 +108,14 @@ pub trait HalCpuCore: Sync {
     /// # Safety
     /// As port_read_u8.
     unsafe fn port_write_u8(&self, port: u16, val: u8) -> Result<(), DosStatus>;
+    /// PCI configuration space of bus:dev.func: width 1, 2 or 4 bytes at
+    /// an offset below 256 aligned to width. DOS_ERR_UNSUPPORTED where
+    /// the platform has no such mechanism.
+    fn pci_read_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8) -> Result<u32, DosStatus>;
+    /// # Safety
+    /// Config writes reprogram the device (BARs, bus mastering): the
+    /// caller must be entitled to the function.
+    unsafe fn pci_write_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8, val: u32) -> Result<(), DosStatus>;
 
     /// Nanoseconds since the clock was calibrated; 0 before that.
     fn monotonic_ns(&self) -> u64;

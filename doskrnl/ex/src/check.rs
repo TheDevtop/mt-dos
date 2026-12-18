@@ -690,6 +690,28 @@ fn drv_ok(boot: &Namespace, info: &BootInfo) -> Result<bool, DosStatus> {
     Ok(listed && hello && held && busy && gone)
 }
 
+// sys-virtio-blk.sys from the boot bundle: LBA 1 of \srv\blk0\data is
+// the disk's GPT header. Unloaded again, for Phase 1 to load.
+fn blk_ok(boot: &Namespace, info: &BootInfo) -> Result<bool, DosStatus> {
+    // SAFETY: the checks run before Phase 1 reclaims the bundle.
+    let b = unsafe { boot::bundle(info) };
+    let e = Bundle::parse(b).map_err(|_| DOS_ERR_BAD_FORMAT)?.find("sys-virtio-blk.sys").ok_or(DOS_ERR_NOT_FOUND)?;
+    let id = doskrnl_drv::load(e.data, b"transport=auto", &[])?;
+    let mut n = boot.child(ClientId(15), DOS_NS_COPY)?;
+    let r = (|| {
+        let (s, _) = n.walk("\\srv\\blk0")?;
+        let r = syscall::mount(&mut n, s, "\\blk", DOS_BIND_REPLACE, b"");
+        n.clunk(s)?;
+        r?;
+        let (f, _) = n.walk("\\blk\\data")?;
+        let r = n.open(f, OREAD).and_then(|_| n.read(f, 512, 512));
+        n.clunk(f)?;
+        r
+    })();
+    doskrnl_drv::unload(id, true)?;
+    Ok(r?.starts_with(b"EFI PART"))
+}
+
 fn proc_ok(boot: &Namespace) -> Result<bool, DosStatus> {
     let child = spawn_test(boot.child(ClientId(11), DOS_NS_COPY)?, &["test", "spin"])?;
     let mut n = boot.child(ClientId(12), DOS_NS_COPY)?;
@@ -782,6 +804,14 @@ pub fn run(o: &mut impl Write, boot: &Namespace, info: &BootInfo, ioapic: Option
         }
         r => {
             let _ = writeln!(o, "drv: {r:?}");
+        }
+    }
+    match blk_ok(boot, info) {
+        Ok(true) => {
+            let _ = writeln!(o, "drv: virtio-blk ok");
+        }
+        r => {
+            let _ = writeln!(o, "drv: virtio-blk {r:?}");
         }
     }
 }

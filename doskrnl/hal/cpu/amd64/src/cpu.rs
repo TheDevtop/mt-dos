@@ -3,9 +3,9 @@
 use core::arch::x86_64::__cpuid_count;
 use core::arch::{asm, global_asm};
 
-use base_abi::{DOS_ERR_IO, DOS_ERR_UNSUPPORTED, DosStatus};
+use base_abi::{DOS_ERR_INVALID_ARG, DOS_ERR_IO, DOS_ERR_UNSUPPORTED, DosStatus};
 use base_bootabi::HHDM_BASE;
-use doskrnl_hal_core::{ArchKind, CpuId, FrameAlloc, HalCpuCore, Irql, PhysAddr, Prot, ThreadEntry, VirtAddr};
+use doskrnl_hal_core::{ArchKind, CpuId, FrameAlloc, HalCpuCore, Irql, PhysAddr, Prot, SpinLock, ThreadEntry, VirtAddr};
 
 use crate::trap::{UCODE, UDATA};
 use crate::{apic, paging, syscall, user};
@@ -35,6 +35,55 @@ pub unsafe fn inb(port: u16) -> u8 {
 pub unsafe fn outb(port: u16, v: u8) {
     // SAFETY: as inb.
     unsafe { asm!("out dx, al", in("dx") port, in("al") v, options(nomem, nostack, preserves_flags)) };
+}
+
+/// # Safety
+/// As inb.
+pub unsafe fn inw(port: u16) -> u16 {
+    let v: u16;
+    // SAFETY: as inb.
+    unsafe { asm!("in ax, dx", out("ax") v, in("dx") port, options(nomem, nostack, preserves_flags)) };
+    v
+}
+
+/// # Safety
+/// As inb.
+pub unsafe fn outw(port: u16, v: u16) {
+    // SAFETY: as inb.
+    unsafe { asm!("out dx, ax", in("dx") port, in("ax") v, options(nomem, nostack, preserves_flags)) };
+}
+
+/// # Safety
+/// As inb.
+pub unsafe fn inl(port: u16) -> u32 {
+    let v: u32;
+    // SAFETY: as inb.
+    unsafe { asm!("in eax, dx", out("eax") v, in("dx") port, options(nomem, nostack, preserves_flags)) };
+    v
+}
+
+/// # Safety
+/// As inb.
+pub unsafe fn outl(port: u16, v: u32) {
+    // SAFETY: as inb.
+    unsafe { asm!("out dx, eax", in("dx") port, in("eax") v, options(nomem, nostack, preserves_flags)) };
+}
+
+// PCI configuration mechanism #1: an address written to 0xCF8 selects the
+// dword 0xCFC then shows, so the pair must not interleave.
+const PCI_ADDR: u16 = 0xCF8;
+const PCI_DATA: u16 = 0xCFC;
+static PCI: SpinLock<()> = SpinLock::new(85, Irql::Device, ());
+
+fn pci_select(bus: u8, dev: u8, func: u8, offset: u8, width: u8) -> Result<u16, DosStatus> {
+    if dev >= 32 || func >= 8 || !matches!(width, 1 | 2 | 4) || offset % width != 0 {
+        return Err(DOS_ERR_INVALID_ARG);
+    }
+    let a = 1 << 31 | (bus as u32) << 16 | (dev as u32) << 11 | (func as u32) << 8 | (offset & 0xFC) as u32;
+    // SAFETY: 0xCF8 is the PC's config address port; only PCI's lock
+    // holder touches it.
+    unsafe { outl(PCI_ADDR, a) };
+    Ok(PCI_DATA + (offset & 3) as u16)
 }
 
 /// # Safety
@@ -264,6 +313,33 @@ impl HalCpuCore for Amd64 {
     unsafe fn port_write_u8(&self, port: u16, val: u8) -> Result<(), DosStatus> {
         // SAFETY: the caller checked the port allowlist.
         unsafe { outb(port, val) };
+        Ok(())
+    }
+
+    fn pci_read_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8) -> Result<u32, DosStatus> {
+        let _g = PCI.lock();
+        let port = pci_select(bus, dev, func, offset, width)?;
+        // SAFETY: reading the selected config register has no memory effects.
+        Ok(unsafe {
+            match width {
+                1 => inb(port) as u32,
+                2 => inw(port) as u32,
+                _ => inl(port),
+            }
+        })
+    }
+
+    unsafe fn pci_write_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8, val: u32) -> Result<(), DosStatus> {
+        let _g = PCI.lock();
+        let port = pci_select(bus, dev, func, offset, width)?;
+        // SAFETY: the caller is entitled to the function.
+        unsafe {
+            match width {
+                1 => outb(port, val as u8),
+                2 => outw(port, val as u16),
+                _ => outl(port, val),
+            }
+        }
         Ok(())
     }
 

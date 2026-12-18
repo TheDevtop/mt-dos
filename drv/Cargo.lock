@@ -50,3 +50,8 @@ dependencies = [
 [[package]]
 name = "sys-virtio-blk"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "sdk-kdrv",
+]
