@@ -49,7 +49,7 @@ In addition to all global rules in `mtdos-design.md`, `doskrnl.exe` and its Ring
 | **Layer 2d** | `doskrnl-ps` (`doskrnl/ps`) | Processes, threads, `cap_mask` (**16A**), `DosStartupInfo` deep-copy/rebase, kernel-assisted thread teardown | `#![forbid(unsafe_code)]` |
 | **Layer 3** | `doskrnl-drv` (`doskrnl/drv`) | `sys-*.sys` ELF64 loader, 9C MVP validator, resource & port-I/O tracking (**22B**), 5-step unload | Minimal audited (`SAFETY.md`) |
 | **Layer 3** | `doskrnl-sv-{srv,proc,env,vol,dev,pipe,net}` | Built-in Ring 0 `base-proto` servers | `#![forbid(unsafe_code)]` |
-| **Layer 4** | `doskrnl-ex` (`doskrnl/ex`) | Composition root, Phase 0/1 boot, static `HalCpu` & trait-hook wiring | Minimal audited (entry/init only) |
+| **Layer 4** | `doskrnl-ex` (`doskrnl/ex`) | Composition root, Phase 0/1 boot, `set_cpu` & trait-hook wiring | Minimal audited (entry/init only) |
 
 ### 2.2 Cycle-Breaking Trait Hooks (Wired Once in `doskrnl/ex`)
 
@@ -67,9 +67,9 @@ In addition to all global rules in `mtdos-design.md`, `doskrnl.exe` and its Ring
 
 ## 3. Hardware Abstraction Layer (`doskrnl/hal/core`)
 
-### 3.1 Object-Safe Split & User-Access Safety
+### 3.1 The CPU Trait & User-Access Safety
 
-`HalCpu` uses associated `type Context` and generic `with_user_access<R>`, making it intentionally non-object-safe for zero-cost static dispatch in `doskrnl-ke-ts` and `doskrnl-ex`. Portable crates needing dynamic dispatch use the object-safe `HalCpuCore` sub-trait.
+`HalCpuCore` is one object-safe trait. `doskrnl-ex` registers the CPU once with `set_cpu`, and portable crates (`SpinLock`, `doskrnl-ke-vm`, `doskrnl-ke-ts`) reach it through `cpu() -> &'static dyn HalCpuCore`, so none of them depends on an arch crate. A thread's saved context is just its kernel stack pointer: `switch_stack` pushes the callee-saved registers (and the interrupt flag) on the old stack, and `init_stack` lays out a fresh one.
 
 ```rust
 #[repr(transparent)]
@@ -88,7 +88,10 @@ pub struct CpuId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Irql { Passive = 0, Apc = 1, Dispatch = 2, Device = 3, High = 4 }
 
-/// Object-safe subset usable behind `&dyn HalCpuCore`.
+pub struct Prot { pub write: bool, pub exec: bool, pub user: bool, pub device: bool }
+pub type FrameAlloc<'a> = &'a mut dyn FnMut() -> Option<PhysAddr>; // zeroed HHDM pages
+pub type ThreadEntry = extern "C" fn(arg: usize) -> !;
+
 pub trait HalCpuCore: Sync {
     fn arch(&self) -> ArchKind;
     fn current_cpu_id(&self) -> CpuId;
@@ -110,15 +113,33 @@ pub trait HalCpuCore: Sync {
     unsafe fn port_read_u8(&self, port: u16) -> Result<u8, DosStatus>;
     /// # Safety: Caller MUST verify port belongs to driver's allowlist.
     unsafe fn port_write_u8(&self, port: u16, val: u8) -> Result<(), DosStatus>;
-}
 
-/// Full zero-cost static trait wired in doskrnl-ex / doskrnl-ke-ts.
-pub trait HalCpu: HalCpuCore {
-    type Context;
+    /// Nanoseconds since clock calibration (amd64: TSC calibrated against the PIT).
+    fn monotonic_ns(&self) -> u64;
+    /// Dispatch interrupt on this CPU, delivered once its IRQL drops below Dispatch.
+    fn request_dispatch(&self);
+
+    /// Clears the lower half of the boot root and gives every upper-half top-level
+    /// slot a table, so address spaces share the kernel half by copying it once.
+    unsafe fn init_kernel_space(&self, root: PhysAddr, alloc: FrameAlloc) -> Result<(), DosStatus>;
+    unsafe fn map_page(&self, root: PhysAddr, va: VirtAddr, pa: PhysAddr, prot: Prot, alloc: FrameAlloc) -> Result<(), DosStatus>;
+    unsafe fn unmap_page(&self, root: PhysAddr, va: VirtAddr) -> Option<PhysAddr>;
+    unsafe fn translate(&self, root: PhysAddr, va: VirtAddr) -> Option<PhysAddr>;
     /// # Safety: root_table MUST be a valid aligned page-table hierarchy mapping the kernel half.
     unsafe fn switch_address_space(&self, root_table: PhysAddr);
-    /// # Safety: prev/next MUST be valid uniquely borrowed context frames at Irql::Dispatch.
-    unsafe fn context_switch(&self, prev: *mut Self::Context, next: *const Self::Context);
+    /// A fresh user root shares the kernel half; free_user_space hands its lower-half tables back.
+    unsafe fn init_user_space(&self, root: PhysAddr, kernel_root: PhysAddr);
+    unsafe fn free_user_space(&self, root: PhysAddr, free: &mut dyn FnMut(PhysAddr));
+    /// Kernel stack for traps and syscalls from Ring 3 (amd64: TSS.rsp0 + SYSCALL stack).
+    fn set_kernel_stack(&self, top: VirtAddr);
+    /// iretq/eret to user mode at entry with stack and the first two argument registers.
+    unsafe fn enter_user(&self, entry: usize, stack: usize, a0: usize, a1: usize) -> !;
+
+    /// Lays out a fresh kernel stack so the first switch_stack to the result calls entry(arg).
+    unsafe fn init_stack(&self, top: VirtAddr, entry: ThreadEntry, arg: usize) -> usize;
+    /// # Safety: at Irql::Dispatch, no spinlock held; next is a saved or fresh stack pointer.
+    unsafe fn switch_stack(&self, prev: *mut usize, next: usize);
+
     /// Sets thread-pointer base (amd64 FS.base / aarch64 TPIDR_EL0) for user thread (14A).
     /// # Safety: Caller sets only for the currently executing user thread context.
     unsafe fn set_user_tp(&self, tp: usize);
@@ -128,6 +149,9 @@ pub trait HalCpu: HalCpuCore {
     fn copy_from_user(&self, dst: &mut [u8], user_va: VirtAddr) -> Result<(), DosStatus>;
     fn copy_to_user(&self, user_va: VirtAddr, src: &[u8]) -> Result<(), DosStatus>;
 }
+
+pub fn set_cpu(c: &'static &'static dyn HalCpuCore);
+pub fn cpu() -> &'static dyn HalCpuCore;
 ```
 
 `HalPlatform` retains `interrupt_controller()`, `timer()`, `early_console()` (extended with non-blocking `try_read_byte(&self) -> Option<u8>` for **22B** COM1 RX), `dma_constraints()`, `unsafe fn map_mmio(...)`, `power_off()`, and `reboot()`. `HalFirmware` consumes `base_bootabi::BootInfo` (**30B**).
@@ -151,32 +175,42 @@ pub trait HalCpu: HalCpuCore {
 
 ### 4.1 Locks & Global Lock Ranks (`doskrnl-hal-core`)
 
-* `doskrnl-hal-core` provides `SpinLock<T>`: acquiring raises to the lock's `Irql` through `HalCpuCore` and, in debug builds, checks the lock's rank against the ranks this CPU already holds. Every kernel crate uses it, so the memory core needs nothing above the HAL.
+* `doskrnl-hal-core` provides `SpinLock<T>`: acquiring raises to the lock's `Irql` through `cpu()` and, in debug builds, checks the lock's rank against the ranks this CPU already holds. Every kernel crate uses it, so the memory core needs nothing above the HAL.
+* A spinlock's `Irql` is `Dispatch` or higher, so its holder is never preempted and held ranks can be tracked per CPU. The `Passive` ranks (`10`–`40`) are sleeping locks: `doskrnl-ke-ts` provides `Mutex<T>` (a futex on its own state word) and, in debug builds, tracks their ranks per thread.
 * **Global Lock-Rank Table (acquire strictly ascending; debug assertions panic on violation):**
 
 | Rank | Subsystem Lock | Max `Irql` | Notes |
 | :--- | :--- | :--- | :--- |
-| `10` | Process / `ProcessIoState` / `MountTable` | `Passive` | Outer syscall serialization |
-| `20` | `doskrnl-msg` channel & `fid`/`tag` remap tables | `Passive` | Never calls back into `doskrnl-ps` |
+| `10` | Process / `ProcessIoState` | `Passive` | Outer syscall serialization |
+| `11` | `doskrnl-ps` thread registry | `Passive` | Held across spawn, so a new thread is registered before it can trap |
+| `12` | `doskrnl-ns` `MountTable` | `Passive` | Snapshotted, never held across a message |
+| `15` | Built-in server state (`doskrnl_msg::Served`) | `Passive` | May call `doskrnl-msg`, never process or namespace locks |
+| `20` | `doskrnl-msg` channel, fid & tag tables | `Passive` | Never held across an endpoint call |
 | `30` | `doskrnl-drv` registry & unload drain | `Passive` | Quiesce waits outside held lower locks |
-| `40` | `doskrnl-mm` VAD & section tables | `Passive` | Calls down to `doskrnl-ke-vm` |
+| `40` | `doskrnl-mm` per-space VAD table | `Passive` | Calls down to `doskrnl-ke-vm` |
+| `45` | `doskrnl-mm` ring-id and `dos.dll` registries | `Passive` | Leaves: never held across anything |
 | `50` | `doskrnl-ke-ts` scheduler runqueues & futex buckets | `Dispatch` | Short critical sections; may allocate |
 | `60` | `doskrnl-ke-vm` kernel heap | `Dispatch` | Never blocks or wakes threads |
 | `70` | `doskrnl-ke-vm` PFN database & page tables | `Dispatch` | Frame allocation/free |
 | `80` | `doskrnl-hal-core` IRQ routing table | `Device` | Masks/dispatches vectors |
+| `90` | `doskrnl-ke-ts` per-CPU DPC queues | `Device` | Fixed-size: ISRs queue DPCs and cannot allocate |
 | `255` | `EarlyConsole` / panic log leaf lock | `High` | Leaf only — never acquires any other lock |
 
 ### 4.2 Core Memory Management (`doskrnl-ke-vm`)
 
 * Maintains PFN DB (consuming `BootMemoryRegion` kinds; reclaims `BootReclaimable` after Phase 0 and `BootBundle` after Phase 1 mounts `C:\`), removes the bootloader's temporary identity trampoline page in Phase 0, and drives page tables via `doskrnl-hal-core`.
-* Provides the kernel heap: one **non-paged** pool, usable up to `Irql::Dispatch`. It never blocks or calls the scheduler; when frames run out it fails with `DOS_ERR_NO_MEM`. `doskrnl-ex` registers it as the `#[global_allocator]`, so every kernel crate uses `alloc` (`Box`, `Vec`, `BTreeMap`, `Arc`). A blocking **paged** pool is deferred to Phase 2 with `BackingPager` in `doskrnl-mm` (**4A**).
+* Provides the kernel heap: one **non-paged** pool, usable up to `Irql::Dispatch`. Blocks up to 2 KiB come from power-of-two size-class free lists carved from whole frames; larger requests take contiguous frames. Both are used through the HHDM, so the heap needs no kernel mappings. It never blocks or calls the scheduler; when frames run out it fails with `DOS_ERR_NO_MEM`. `doskrnl-ex` registers it as the `#[global_allocator]`, so every kernel crate uses `alloc` (`Box`, `Vec`, `BTreeMap`, `Arc`). A blocking **paged** pool is deferred to Phase 2 with `BackingPager` in `doskrnl-mm` (**4A**).
+* The PFN DB is one `u32` reference count per frame of the RAM span (`0` = free), placed in the first usable region large enough; single frames are found next-fit, contiguous runs (DMA, large heap blocks) by a linear scan.
+* Provides 16 KiB **kernel stacks** in the kernel-stack window (`KSTACK_BASE`, `doskrnl-hal-core`), each with an unmapped guard below it. Freed stacks stay mapped for reuse. An overflow surfaces as a double fault with `CR2` in a guard and panics as such.
+* Provides user page tables for `doskrnl-mm` (`new_space`, `map_user`, `unmap_user`, `free_space`) and whole frames (`alloc_frame`, `free_frame`, `frame_ptr`).
 * Allocates contiguous **DMA** buffers honoring `align`, `max_phys` (`DmaConstraints`), and cache maintenance (`clean_dcache_range` / `inv_dcache_range` for non-coherent ARM in M2, **21A**).
-* Provides **kernel bounce buffers** for in-flight async I/O (**17A**) so `DosUnmapView`/`DosProtectView` during an async read/write never causes kernel use-after-unmap.
-* Handles kernel page faults; `doskrnl-ex` routes the HAL's page-fault trap to it directly (no hook). The boot-time virtual layout (`KERNEL_VIRT_BASE`, `HHDM_BASE`, `MMIO_BASE` with MMIO at `MMIO_BASE + phys`, `BOOT_STACK_TOP`) is shared with the bootloader and lives in `base-bootabi`; any further kernel windows (e.g. the `sys-*.sys` driver window) live in `doskrnl/hal/cpu/*`.
+* **Kernel bounce buffers** for in-flight async I/O (**17A**) are ordinary non-paged heap buffers: `doskrnl-msg` copies `Twrite` data in at submit and keeps `Rread` data until the submitting thread drains its completion, so `DosUnmapView`/`DosProtectView` during an async read/write never causes kernel use-after-unmap.
+* Handles kernel page faults; `doskrnl-ex` routes the HAL's page-fault trap to it directly (no hook). The boot-time virtual layout (`KERNEL_VIRT_BASE`, `HHDM_BASE`, `MMIO_BASE` with MMIO at `MMIO_BASE + phys`, `BOOT_STACK_TOP`) is shared with the bootloader and lives in `base-bootabi`; further kernel windows live in the HAL: the kernel-stack window in `doskrnl-hal-core` (shared by both architectures, at the top of `MMIO_BASE`'s range, so MMIO is limited to physical addresses below 63 TiB), the `sys-*.sys` driver window in `doskrnl/hal/cpu/*`.
 
 ### 4.3 Scheduler, DPCs, Futexes & Async Rings (`doskrnl-ke-ts`)
 
 * **Single-core M1, SMP-ready structs (5A):** Store scheduler queues inside `PerCpu` indexed by `current_cpu_id()`. Threads, `PerCpu` blocks and queues are ordinary heap objects: the heap exists before the scheduler starts.
+* **Round-robin, preemptive:** one FIFO run queue per CPU plus an idle thread. The `HZ = 100` timer (amd64: x2APIC timer calibrated against PIT channel 2) preempts the running thread every tick. Timer and dispatch interrupts both sit at `Irql::Dispatch`, so the interrupt controller holds them pending while a CPU is at `Dispatch` or above; `queue_dpc` requests the dispatch interrupt, which runs DPCs once the IRQL drops.
 * **Futex queues (18A):** Require 4-byte alignment (else `DOS_ERR_INVALID_ARG`). Key by `(AddressSpaceId, va)` when `flags == DOS_WAIT_PRIVATE`; return `DOS_ERR_UNSUPPORTED` for `DOS_WAIT_SHARED` in M1. Document spurious wakeups cleanly (callers loop checking `*addr == expected`).
 * **Per-thread completion ring (6A / 17A):** Bounded ring per thread storing 32-byte `DosCompletion`s drained by `DosWaitMany`. Submitting `DosReadAsync`/`DosWriteAsync` **reserves a slot up front** (returning `DOS_ERR_WOULD_BLOCK` if full) and skips currently in-flight/reserved `u16` tags to prevent wraparound collisions.
 
@@ -192,13 +226,19 @@ pub trait HalCpu: HalCpuCore {
   * **`DosUnmapView(addr, len)` (13A):** Unmaps exact page-aligned range `[addr, addr + len)`.
   * **`DosProtectView(addr, len, prot)`:** Applies strict $\text{W} \oplus \text{X}$ / `PT_GNU_RELRO` flips.
   * **`DosMapRing(section_id, flags, out_addr, out_len)` (14A):** Resolves opaque `section_id` from `Tring`/`Rring` and maps the shared `base-ring` section into the caller.
-* **M1 file-backed sections (13A / 4A):** `DosCreateSection(size, prot, backing_fid, out_section)` derives file length via `Tstat` if `size == 0` (anonymous `size == 0` returns `DOS_ERR_INVALID_ARG`), then **eagerly `Tread`s** file bytes into anonymous COW pages. `BackingPager` remains a reserved trait hook for Phase 2.
-* Caches the `C:\lib\dos.dll` section mapped into every new process.
+* **M1 file-backed sections (13A / 4A):** `DosCreateSection(size, prot, backing_fid, out_section)` derives file length via `Tstat` if `size == 0` (anonymous `size == 0` returns `DOS_ERR_INVALID_ARG`), then **eagerly `Tread`s** file bytes into the section through `BackingPager` (`read(offset, buf) -> n`, `0` = EOF), the same trait Phase 2 will page in through.
+* **Eager frames, copy on writable map:** a section owns all its frames from creation (anonymous: zeroed). Read-only and executable views share them; a writable view of a file section (at `DosMapView`, or `DosProtectView` adding `W`) gets a private copy of its pages, so M1 has no user page faults to handle.
+* **Protection (`prot`):** `DOS_PROT_READ = 1`, `DOS_PROT_WRITE = 2`, `DOS_PROT_EXEC = 4`; `READ` is required and `WRITE | EXEC` is rejected ($\text{W} \oplus \text{X}$). A writable view needs a section created with `WRITE`.
+* **User layout:** views and reservations go first-fit in `[USER_BASE = 64 KiB, USER_VA_END - 4 KiB)`. An `AddressSpace` frees its page tables when its last reference drops; `doskrnl-ps` has every exiting thread switch to the kernel root (`leave_user_space`) first.
+* **Images:** `map_image` lays out a validated image (`Image`: file section + `PT_LOAD` list) in one `DosReserveRange`-style reservation, zero-filling `.bss` (non-writable segments with `memsz > filesz` are rejected).
+* Caches the `C:\lib\dos.dll` image (`set_dosdll`/`dosdll`) mapped into every new process, and registers ring sections under opaque ids for `DosMapRing` (`register_ring`).
 
 ### 5.2 Message Routing (`doskrnl-msg`, `#![forbid(unsafe_code)]`)
 
 * Automatically performs `Tversion`/`Rversion` negotiation on channel attach (`DEFAULT_MSIZE = 65_536`, `MAX_MSIZE = 1_048_576`).
-* **Multi-client remapping (20A):** Maps per-process `(client, fid)` -> channel-unique `server_fid: u32` and `(client, client_tag)` -> channel-unique `server_tag: u16` (up to 65,534 concurrent in-flight requests per server). Passes `ReqCtx { client: ClientId, tag: server_tag }` to every `Server` method.
+* **Channels & endpoints:** A channel carries encoded `base-proto` messages to an `Endpoint` (`request(chan, ctx, bytes) -> Option<reply>`): a built-in server (wrapped by `Served`, which decodes and calls its `Server` impl), a `sys-*.sys` driver or a Ring 3 pipe. An endpoint answers at once or later through `doskrnl_msg::reply`; a synchronous caller blocks in `doskrnl-ke-ts` until its reply lands in the channel's in-flight table.
+* **Multi-client fids & tags (20A):** User processes never name server fids: `doskrnl-msg` allocates channel-unique `server_fid: u32`s and records each one's owning `ClientId` (mount roots belong to `KERNEL`, `ClientId(0)`); `doskrnl-ns` maps each `DosFid` to `(channel, server_fid)`. Tags are channel-unique `server_tag: u16`s (up to 65,534 in flight per channel); an async request's client tag is its completion-ring slot tag, mapped `(client, client_tag)` -> `server_tag` for `DosFlush`. Every request carries `ReqCtx { client, tag: server_tag }`.
+* **Async completion (17A):** On reply, an async request becomes a `DosCompletion` (`op` = `DOS_OP_READ`/`DOS_OP_WRITE`) in the submitting thread's ring; `Rread` data waits in a bounce buffer (`take_bounce`) together with the user destination address.
 * **Ordered `Tflush` (20A):** Guarantees the in-flight request `old_tag` settles (normal reply or `Rerror(DOS_ERR_CANCELLED)`) *before* `Rflush` completes.
 * **Ring 0 vs Ring 3 targets:** Direct dispatch for Ring 0 built-in servers / `sys-*.sys`; bounded queue + pipe wake for Ring 3 `udrv-*.exe` servers published via `DosPostSrv` (**15A**).
 * Enforces configurable bounds on `msize`, per-channel queues, and active tags to prevent trivial memory exhaustion.
@@ -240,7 +280,7 @@ pub struct MountTarget {
     pub creatable: bool,     // Set via DOS_BIND_CREATE (MCREATE union-dir rule)
 }
 
-/// Shareable across processes via Arc<RwLock<MountTable>> (DOS_NS_SHARE).
+/// Shareable across processes via Arc<Mutex<MountTable>> (DOS_NS_SHARE).
 /// Cloned deeply (cloning each target's root_fid via Twalk(nwname = 0)) on DOS_NS_COPY.
 pub struct MountTable {
     pub mounts: BTreeMap<MountKey, Vec<MountTarget>>,
@@ -250,7 +290,7 @@ pub struct MountTable {
 pub struct ProcessIoState {
     pub cwd: CwdPath,                          // Default C:\ after boot, \dev\ pre-mount
     pub drive_cwds: [Option<Vec<String>>; 26], // Original-case per-drive relative dirs
-    pub fids: FidTable,                        // Bounded per-process fid map
+    pub fids: FidTable,                        // DosFid -> (channel, server fid, qid, iounit); lowest free first, at most 4096
 }
 ```
 
@@ -273,7 +313,7 @@ pub struct ProcessIoState {
 *Additional `doskrnl-ns` rules:*
 * **`DosCreate`:** Clones `dir_fid` via `Twalk(nwname = 0)` *before* issuing `Tcreate` so caller's `dir_fid` stays intact (**19A**). In union directories, creates inside the first `MountTarget` with `creatable == true` (`DOS_BIND_CREATE`), else returns `DOS_ERR_ACCESS`.
 * **`DosBind`:** Snapshot bind at bind time (clones `root_fid` via `Twalk(nwname = 0)`), not a dynamic symlink.
-* **`DosMount`:** Duplicates the server channel reference and leaves `server_fid` open for caller to clunk.
+* **`DosMount`:** Duplicates the server channel reference and leaves `server_fid` open for caller to clunk. `doskrnl-ns` mounts a `ChannelId` (attaching as `KERNEL`); turning a `DosFid` on `\srv\<name>` into its channel arrives with `doskrnl-sv-srv`.
 * **`Tremove`:** Always removes `fid` from `ProcessIoState::fids` even if the server returns an error.
 
 #### Canonical Initial Namespace (after Phase 1 Boot)
@@ -297,8 +337,12 @@ pub struct ProcessIoState {
 2. Verify `exe_fid` is open **read-only** (else `DOS_ERR_ACCESS`); validate ELF64 **`MT_KIND_EXE`** (**25A** — reject `MT_KIND_KRNL`/`DLL`/`SYS`) via `base_rtl::elf64`. `exe_fid` is borrowed.
 3. Build child `MountTable` (`DOS_NS_SHARE` = share `Arc`, `DOS_NS_COPY` = clone + `Twalk(0)` `root_fid`s, `DOS_NS_CLEAN` = empty) and fresh `ProcessIoState` (**19A**).
 4. Map `exe_fid` image, cached `dos.dll` section, initial user stack, and **deep-copied/rebased `DosStartupInfo`** (copying `argv` array, `argv[i]` strings, `cwd`, and `effective_caps` into child address space; mapping caller's valid `stdin_fid`/`stdout_fid`/`stderr_fid` into child `FidTable` slots even under `DOS_NS_CLEAN`).
-5. Create thread 0 pointing at `dos.dll!LdrInitializeThunk` with `&child_startup_info`.
-* **`DosExitThread` teardown:** Thread traps into kernel; kernel switches off the thread stack, records exit status (waking `DosWaitThread`), and frees/unmaps the exited thread's stack and TLS block afterward.
+5. Create thread 0 at `dos.dll`'s ELF `e_entry`, which is `LdrInitializeThunk` (so the kernel needs no symbol lookup), with `rdi`/`x0` = `&child_startup_info` and `rsi`/`x1` = where the exe's vaddr 0 is mapped (`dos.dll` finds its own base PC-relatively). Entry state is as if called: `rsp + 8` is 16-byte aligned.
+* **User stacks & TLS:** the kernel allocates every user stack as its own section and view with an unmapped guard page below (thread 0: 1 MiB; `DosCreateThread`: `stack_size` rounded up, `0` = 1 MiB, at most 256 MiB). `dosdll-rt` puts the TLS block at the top of that stack, so unmapping the stack frees both.
+* **`DosExitThread` teardown:** Thread traps into kernel; kernel switches off the thread's user space, unmaps its stack (and so its TLS block), records exit status (waking `DosWaitThread`). The last thread out closes the namespace, drops the handles and the address space, and wakes `DosWaitProcess`.
+* **`DosExitProcess`:** records the exit code and kills every other thread (`doskrnl-ke-ts` `kill`: its wait ends with `DOS_ERR_CANCELLED`); a killed thread exits at its next kernel boundary (syscall return or interrupt from Ring 3), never mid-kernel. A synchronous message call is not interrupted. A fault in Ring 3 exits the process with code `-1`.
+* **The kernel as parent:** `kernel_process(ns)` is pid 0 (`ClientId(0)`, `DOS_CAP_ALL`, no threads), the parent `doskrnl-ex` spawns `sm.exe` from.
+* **Syscall decoding** lives in `doskrnl-ex` (`syscall.rs`, the `SyscallHandler`): it copies user arguments in and results out through the HAL and calls `doskrnl-ns`, `doskrnl-mm`, `doskrnl-ps` and `doskrnl-ke-ts`. `ReqCtx::client` for a process is `ClientId(pid)`; its futexes are keyed by `(pid, va)`.
 
 ---
 

@@ -1,16 +1,21 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use core::arch::asm;
 use core::arch::x86_64::__cpuid_count;
+use core::arch::{asm, global_asm};
 
 use base_abi::{DOS_ERR_IO, DOS_ERR_UNSUPPORTED, DosStatus};
-use doskrnl_hal_core::{ArchKind, CpuId, HalCpuCore, Irql, VirtAddr};
+use base_bootabi::HHDM_BASE;
+use doskrnl_hal_core::{ArchKind, CpuId, FrameAlloc, HalCpuCore, Irql, PhysAddr, Prot, ThreadEntry, VirtAddr};
+
+use crate::trap::{UCODE, UDATA};
+use crate::{apic, paging, syscall, user};
 
 pub const MSR_EFER: u32 = 0xC000_0080;
 pub const MSR_STAR: u32 = 0xC000_0081;
 pub const MSR_LSTAR: u32 = 0xC000_0082;
 pub const MSR_FMASK: u32 = 0xC000_0084;
 pub const MSR_FS_BASE: u32 = 0xC000_0100;
+pub const MSR_GS_BASE: u32 = 0xC000_0101;
 pub const MSR_KERNEL_GS_BASE: u32 = 0xC000_0102;
 
 pub const CR4_SMEP: u64 = 1 << 20;
@@ -94,6 +99,78 @@ pub fn has_feature(leaf: u32, reg: usize, bit: u32) -> bool {
 
 // CR8 values per Irql: Device masks all device vectors (classes 3-13).
 const TPR: [u64; 5] = [0, 1, 2, 13, 15];
+
+// mtdos_switch_stack(prev: *mut usize, next: usize) saves the callee-saved
+// registers and RFLAGS (so each thread keeps its own IF) on the old stack.
+// A fresh stack from init_stack "returns" into mtdos_thread_start, which
+// calls r12(r13).
+global_asm!(
+    ".global mtdos_switch_stack",
+    "mtdos_switch_stack:",
+    "pushfq",
+    "push rbp",
+    "push rbx",
+    "push r12",
+    "push r13",
+    "push r14",
+    "push r15",
+    "mov [rdi], rsp",
+    "mov rsp, rsi",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop rbx",
+    "pop rbp",
+    "popfq",
+    "ret",
+    ".global mtdos_thread_start",
+    "mtdos_thread_start:",
+    "mov rdi, r13",
+    "call r12",
+    "ud2",
+);
+
+// mtdos_enter_user(entry, stack, a0, a1): iretq to Ring 3 with IF set and
+// every other register cleared. Interrupts stay off from swapgs on, so
+// nothing sees the user GS base in kernel mode.
+global_asm!(
+    ".global mtdos_enter_user",
+    "mtdos_enter_user:",
+    "cli",
+    "swapgs",
+    "push {udata}",
+    "push rsi",
+    "push 0x202",
+    "push {ucode}",
+    "push rdi",
+    "mov rdi, rdx",
+    "mov rsi, rcx",
+    "xor eax, eax",
+    "xor ebx, ebx",
+    "xor ecx, ecx",
+    "xor edx, edx",
+    "xor ebp, ebp",
+    "xor r8d, r8d",
+    "xor r9d, r9d",
+    "xor r10d, r10d",
+    "xor r11d, r11d",
+    "xor r12d, r12d",
+    "xor r13d, r13d",
+    "xor r14d, r14d",
+    "xor r15d, r15d",
+    "iretq",
+    udata = const UDATA as u64 | 3,
+    ucode = const UCODE as u64 | 3,
+);
+
+unsafe extern "C" {
+    fn mtdos_switch_stack(prev: *mut usize, next: usize);
+    fn mtdos_thread_start();
+    fn mtdos_enter_user(entry: usize, stack: usize, a0: usize, a1: usize) -> !;
+}
+
+const RFLAGS_IF: u64 = 0x202;
 
 pub struct Amd64;
 
@@ -188,5 +265,89 @@ impl HalCpuCore for Amd64 {
         // SAFETY: the caller checked the port allowlist.
         unsafe { outb(port, val) };
         Ok(())
+    }
+
+    fn monotonic_ns(&self) -> u64 {
+        apic::monotonic_ns()
+    }
+
+    fn request_dispatch(&self) {
+        apic::self_ipi(apic::VEC_DISPATCH);
+    }
+
+    unsafe fn init_kernel_space(&self, root: PhysAddr, alloc: FrameAlloc) -> Result<(), DosStatus> {
+        // SAFETY: forwarded from the caller.
+        unsafe { paging::init_kernel(root, HHDM_BASE, alloc) }
+    }
+
+    unsafe fn map_page(&self, root: PhysAddr, va: VirtAddr, pa: PhysAddr, prot: Prot, alloc: FrameAlloc) -> Result<(), DosStatus> {
+        // SAFETY: forwarded from the caller.
+        unsafe { paging::map_4k(root, va, pa, paging::prot_flags(prot), HHDM_BASE, alloc) }
+    }
+
+    unsafe fn unmap_page(&self, root: PhysAddr, va: VirtAddr) -> Option<PhysAddr> {
+        // SAFETY: forwarded from the caller.
+        unsafe { paging::unmap_4k(root, va, HHDM_BASE) }
+    }
+
+    unsafe fn translate(&self, root: PhysAddr, va: VirtAddr) -> Option<PhysAddr> {
+        // SAFETY: forwarded from the caller.
+        unsafe { paging::translate(root, va, HHDM_BASE) }
+    }
+
+    unsafe fn switch_address_space(&self, root_table: PhysAddr) {
+        // SAFETY: the caller guarantees root_table maps the kernel half.
+        unsafe { write_cr3(root_table.0) };
+    }
+
+    unsafe fn init_user_space(&self, root: PhysAddr, kernel_root: PhysAddr) {
+        // SAFETY: forwarded from the caller.
+        unsafe { paging::init_user(root, kernel_root, HHDM_BASE) };
+    }
+
+    unsafe fn free_user_space(&self, root: PhysAddr, free: &mut dyn FnMut(PhysAddr)) {
+        // SAFETY: forwarded from the caller.
+        unsafe { paging::free_user(root, HHDM_BASE, free) };
+    }
+
+    fn set_kernel_stack(&self, top: VirtAddr) {
+        // SAFETY: top is a kernel stack top handed out by the memory core,
+        // live as long as the thread it belongs to runs.
+        unsafe { syscall::set_kernel_stack(top.0 as u64) };
+    }
+
+    unsafe fn enter_user(&self, entry: usize, stack: usize, a0: usize, a1: usize) -> ! {
+        // SAFETY: forwarded from the caller; a bad entry or stack only
+        // faults in Ring 3.
+        unsafe { mtdos_enter_user(entry, stack, a0, a1) }
+    }
+
+    unsafe fn init_stack(&self, top: VirtAddr, entry: ThreadEntry, arg: usize) -> usize {
+        // Popped by mtdos_switch_stack: r15 r14 r13 r12 rbx rbp rflags, ret.
+        let start = mtdos_thread_start as *const () as u64;
+        let frame = [0, 0, arg as u64, entry as usize as u64, 0, 0, RFLAGS_IF, start];
+        let sp = top.0 - size_of_val(&frame);
+        // SAFETY: the caller gives a mapped, unused, 16-byte-aligned stack
+        // top, so the 64 bytes below it are ours.
+        unsafe { (sp as *mut [u64; 8]).write(frame) };
+        sp
+    }
+
+    unsafe fn switch_stack(&self, prev: *mut usize, next: usize) {
+        // SAFETY: forwarded from the caller.
+        unsafe { mtdos_switch_stack(prev, next) };
+    }
+
+    unsafe fn set_user_tp(&self, tp: usize) {
+        // SAFETY: forwarded from the caller.
+        unsafe { set_fs_base(tp as u64) };
+    }
+
+    fn copy_from_user(&self, dst: &mut [u8], user_va: VirtAddr) -> Result<(), DosStatus> {
+        user::copy_from_user(dst, user_va)
+    }
+
+    fn copy_to_user(&self, user_va: VirtAddr, src: &[u8]) -> Result<(), DosStatus> {
+        user::copy_to_user(user_va, src)
     }
 }

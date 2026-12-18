@@ -5,8 +5,15 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![deny(clippy::missing_safety_doc)]
 
+use core::ptr;
+use core::sync::atomic::{AtomicPtr, Ordering};
+
 use base_abi::DosStatus;
 use base_bootabi::{BootInfo, BootMemoryRegion};
+
+mod lock;
+
+pub use lock::{MAX_CPUS, SpinGuard, SpinLock};
 
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -44,7 +51,30 @@ pub fn user_range_ok(va: VirtAddr, len: usize) -> bool {
     matches!(va.0.checked_add(len), Some(end) if end <= USER_VA_END)
 }
 
-/// Object-safe subset usable behind `&dyn HalCpuCore`.
+/// Kernel thread stacks: KSTACK_SIZE bytes at the top of each KSTACK_SLOT,
+/// the rest of the slot an unmapped guard. The window sits at the top of
+/// MMIO_BASE's range, so MMIO is limited to physical addresses below 63 TiB.
+pub const KSTACK_BASE: usize = 0xFFFF_FF00_0000_0000;
+pub const KSTACK_SLOT: usize = 32 * 1024;
+pub const KSTACK_SIZE: usize = 16 * 1024;
+pub const KSTACK_SLOTS: usize = (1 << 39) / KSTACK_SLOT;
+
+/// Page protection, mapped by each architecture to its own PTE bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Prot {
+    pub write: bool,
+    pub exec: bool,
+    pub user: bool,
+    pub device: bool,
+}
+
+/// Supplies zeroed, HHDM-mapped page-table pages.
+pub type FrameAlloc<'a> = &'a mut dyn FnMut() -> Option<PhysAddr>;
+
+/// Entry of a kernel thread, called on its fresh stack by switch_stack.
+pub type ThreadEntry = extern "C" fn(arg: usize) -> !;
+
+/// The CPU, object-safe so portable crates reach it through cpu().
 pub trait HalCpuCore: Sync {
     fn arch(&self) -> ArchKind;
     fn current_cpu_id(&self) -> CpuId;
@@ -73,19 +103,77 @@ pub trait HalCpuCore: Sync {
     /// # Safety
     /// As port_read_u8.
     unsafe fn port_write_u8(&self, port: u16, val: u8) -> Result<(), DosStatus>;
-}
 
-/// Full zero-cost static trait wired in doskrnl-ex and doskrnl-ke-ts.
-pub trait HalCpu: HalCpuCore {
-    type Context;
+    /// Nanoseconds since the clock was calibrated; 0 before that.
+    fn monotonic_ns(&self) -> u64;
+    /// Asks for a dispatch interrupt on this CPU, delivered once its IRQL
+    /// drops below Dispatch.
+    fn request_dispatch(&self);
+
+    /// Drops every lower-half mapping from the boot root and gives every
+    /// upper-half top-level slot a table, so address spaces can share the
+    /// kernel half by copying it once.
+    ///
+    /// # Safety
+    /// root must be the running kernel root, and nothing may still run
+    /// from lower-half addresses.
+    unsafe fn init_kernel_space(&self, root: PhysAddr, alloc: FrameAlloc) -> Result<(), DosStatus>;
+    /// Maps one 4 KiB page; fails with DOS_ERR_EXISTS if va is mapped.
+    ///
+    /// # Safety
+    /// root must be a valid hierarchy with its tables in the HHDM, and the
+    /// mapping must not alias memory in a way that breaks the kernel.
+    unsafe fn map_page(&self, root: PhysAddr, va: VirtAddr, pa: PhysAddr, prot: Prot, alloc: FrameAlloc) -> Result<(), DosStatus>;
+    /// Unmaps one 4 KiB page and returns its frame. The caller flushes the TLB.
+    ///
+    /// # Safety
+    /// As map_page; nothing may still use the page.
+    unsafe fn unmap_page(&self, root: PhysAddr, va: VirtAddr) -> Option<PhysAddr>;
+    /// # Safety
+    /// root must be a valid hierarchy with its tables in the HHDM.
+    unsafe fn translate(&self, root: PhysAddr, va: VirtAddr) -> Option<PhysAddr>;
     /// # Safety
     /// root_table must be a valid, aligned page-table hierarchy that maps the
     /// kernel half.
     unsafe fn switch_address_space(&self, root_table: PhysAddr);
+    /// Makes the fresh, zeroed root share kernel_root's kernel half.
+    ///
     /// # Safety
-    /// prev and next must be valid, uniquely borrowed context frames, and the
-    /// caller must be at Irql::Dispatch.
-    unsafe fn context_switch(&self, prev: *mut Self::Context, next: *const Self::Context);
+    /// root must be a zeroed page-table page nobody else uses, kernel_root
+    /// the root init_kernel_space prepared.
+    unsafe fn init_user_space(&self, root: PhysAddr, kernel_root: PhysAddr);
+    /// Hands every lower-half table page of root (not the root, not the
+    /// mapped frames) to free.
+    ///
+    /// # Safety
+    /// root must come from init_user_space and be in use by no CPU.
+    unsafe fn free_user_space(&self, root: PhysAddr, free: &mut dyn FnMut(PhysAddr));
+
+    /// Lays out a fresh kernel stack so that the first switch_stack to the
+    /// returned stack pointer calls entry(arg) with interrupts enabled.
+    ///
+    /// # Safety
+    /// top must be the 16-byte-aligned top of a mapped, unused kernel stack.
+    unsafe fn init_stack(&self, top: VirtAddr, entry: ThreadEntry, arg: usize) -> usize;
+    /// Saves the running thread's registers on its stack, stores its stack
+    /// pointer in *prev and resumes the thread saved at next.
+    ///
+    /// # Safety
+    /// prev must be valid for writes; next must come from init_stack or an
+    /// earlier switch_stack and not be running. The caller is at
+    /// Irql::Dispatch and holds no spinlock.
+    unsafe fn switch_stack(&self, prev: *mut usize, next: usize);
+
+    /// The kernel stack this CPU switches to when Ring 3 traps or calls.
+    fn set_kernel_stack(&self, top: VirtAddr);
+    /// Drops to user mode at entry with stack pointer stack and the first
+    /// two argument registers set to a0 and a1, interrupts enabled.
+    ///
+    /// # Safety
+    /// The current address space must be the thread's user space, and the
+    /// kernel stack set for this thread.
+    unsafe fn enter_user(&self, entry: usize, stack: usize, a0: usize, a1: usize) -> !;
+
     /// Sets the thread pointer (amd64 FS.base, aarch64 TPIDR_EL0).
     ///
     /// # Safety
@@ -95,6 +183,20 @@ pub trait HalCpu: HalCpuCore {
     /// is bracketed by SMAP/PAN and faults return DOS_ERR_ACCESS.
     fn copy_from_user(&self, dst: &mut [u8], user_va: VirtAddr) -> Result<(), DosStatus>;
     fn copy_to_user(&self, user_va: VirtAddr, src: &[u8]) -> Result<(), DosStatus>;
+}
+
+static CPU: AtomicPtr<&'static dyn HalCpuCore> = AtomicPtr::new(ptr::null_mut());
+
+/// Registers the CPU for cpu(); doskrnl-ex calls it first thing.
+pub fn set_cpu(c: &'static &'static dyn HalCpuCore) {
+    CPU.store(ptr::from_ref(c).cast_mut(), Ordering::Release);
+}
+
+pub fn cpu() -> &'static dyn HalCpuCore {
+    let p = CPU.load(Ordering::Acquire);
+    assert!(!p.is_null(), "hal: no cpu registered");
+    // SAFETY: CPU only ever holds a pointer made from a &'static by set_cpu.
+    unsafe { *p }
 }
 
 /// The earliest console: polled, lock-free, usable from any IRQL.

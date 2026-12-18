@@ -6,6 +6,8 @@
 #![deny(clippy::missing_safety_doc)]
 
 #[cfg(target_arch = "x86_64")]
+mod apic;
+#[cfg(target_arch = "x86_64")]
 mod cpu;
 #[cfg(target_arch = "x86_64")]
 pub mod paging;
@@ -17,11 +19,13 @@ mod trap;
 mod user;
 
 #[cfg(target_arch = "x86_64")]
+pub use apic::{HZ, VEC_DISPATCH, VEC_TIMER};
+#[cfg(target_arch = "x86_64")]
 pub use cpu::{Amd64, CPU, read_cr3, set_fs_base, write_cr3};
 #[cfg(target_arch = "x86_64")]
 pub use syscall::{SyscallFrame, set_kernel_stack, set_syscall_handler};
 #[cfg(target_arch = "x86_64")]
-pub use trap::{TrapFrame, read_cr2, set_trap_handler};
+pub use trap::{TrapFrame, read_cr2, set_irq_handler, set_trap_handler};
 #[cfg(target_arch = "x86_64")]
 pub use user::{copy_from_user, copy_to_user};
 
@@ -39,4 +43,25 @@ pub unsafe fn init() {
         user::init();
         syscall::init();
     }
+}
+
+/// Masks the legacy PICs and starts the x2APIC timer at HZ, calibrated
+/// against the PIT; returns the TSC frequency in Hz.
+///
+/// # Safety
+/// Once, on the boot CPU, after init, with interrupts still disabled.
+#[cfg(target_arch = "x86_64")]
+pub unsafe fn init_timer() -> Result<u64, base_abi::DosStatus> {
+    // SAFETY: forwarded from the caller.
+    unsafe { apic::init() }
+}
+
+/// Lets interrupts in; CR8 (the IRQL) still decides which.
+///
+/// # Safety
+/// The IDT, the interrupt handler and the LAPIC must be ready.
+#[cfg(target_arch = "x86_64")]
+pub unsafe fn enable_interrupts() {
+    // SAFETY: the caller has everything in place for interrupts.
+    unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
 }

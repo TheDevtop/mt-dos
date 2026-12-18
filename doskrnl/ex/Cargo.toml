@@ -12,9 +12,16 @@ bench = false
 [dependencies]
 base-abi = { path = "../../base/abi" }
 base-bootabi = { path = "../../base/bootabi" }
+base-proto = { path = "../../base/proto" }
 doskrnl-hal-core = { path = "../hal/core" }
 doskrnl-hal-fw-acpi = { path = "../hal/fw/acpi" }
 doskrnl-hal-plat-vm = { path = "../hal/plat/vm" }
+doskrnl-ke-ts = { path = "../ke/ts" }
+doskrnl-ke-vm = { path = "../ke/vm" }
+doskrnl-msg = { path = "../msg" }
+doskrnl-ns = { path = "../ns" }
+doskrnl-ps = { path = "../ps" }
+doskrnl-mm = { path = "../mm" }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 doskrnl-hal-cpu-amd64 = { path = "../hal/cpu/amd64" }

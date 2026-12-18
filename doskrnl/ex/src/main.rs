@@ -9,8 +9,12 @@
 #![deny(clippy::missing_safety_doc)]
 #![no_main]
 
+extern crate alloc;
+
 #[cfg(target_arch = "x86_64")]
 mod stub;
+#[cfg(target_arch = "x86_64")]
+mod syscall;
 
 use base_abi::MT_KIND_KRNL;
 use base_bootabi::{BOOT_ABI_VERSION, BootInfo};
@@ -23,6 +27,9 @@ struct MtNote {
     name: [u8; 8],
     desc: [u32; 2],
 }
+
+#[global_allocator]
+static HEAP: doskrnl_ke_vm::Heap = doskrnl_ke_vm::Heap;
 
 #[unsafe(link_section = ".mtnote")]
 #[used]
@@ -47,6 +54,10 @@ fn halt() -> ! {
 }
 
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! {
+fn panic(p: &core::panic::PanicInfo) -> ! {
+    #[cfg(target_arch = "x86_64")]
+    stub::panic(p);
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = p;
     halt()
 }

@@ -159,7 +159,8 @@ dosdll/                         # Sole runtime library -> dos.dll
 * **Architecture Isolation:**
   * `arch/amd64.rs`: `syscall` instruction preserving callee-saved registers and clobbers per trap ABI.
   * `arch/aarch64.rs`: `svc #0` preserving callee-saved registers.
-  * Exact register assignments for syscall ID, arguments, and `DosStatus` return MUST stay synchronized between `dosdll/sys/src/arch/*` and `doskrnl/hal/cpu/*` (`SyscallHandler` dispatch).
+  * Exact register assignments for syscall ID, arguments, and `DosStatus` return MUST stay synchronized between `dosdll/sys/src/arch/*` and `doskrnl/hal/cpu/*` (`SyscallHandler` dispatch). `amd64`: `rax` = `DOS_SYS_*`, arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`, `DosStatus` back in `rax`; `rcx`/`r11` are clobbered.
+  * Each `DosStr`/`DosBuf`/`DosMutBuf` takes two argument registers (pointer, length). A call needing more than six words passes a single pointer to a packed argument struct instead: today only `DOS_SYS_CREATE`, with `DosCreateArgs { dir_fid: u32, mode: u8, kind: u8, _pad: u16, name: DosStr, out_fid, out_qid, out_iounit }` (`base-abi`).
 * **Requirements:**
   * Convert raw trap return codes strictly into `DosStatus`.
   * Pass `DosStr`/`DosBuf`/`DosMutBuf` as explicit `(ptr, len)` pairs—never rely on implicit NUL-terminated C strings.
@@ -180,7 +181,7 @@ dosdll/                         # Sole runtime library -> dos.dll
      * Thread-safe using atomic lock paired with `DosWaitAddress` / `DosWakeAddress` (`DOS_WAIT_PRIVATE`, **18A**).
   3. **Static Thread-Local Storage (`PT_TLS`, Decision 27A):**
      * Compute static TLS template offsets and alignment for the main `*.exe` and startup `DT_NEEDED` `*.dll` modules using checked math.
-     * Allocate per-thread TLS block + TCB for thread 0 (in `LdrInitializeThunk`) and for newly created threads (via a thread-start trampoline wrapped inside `DosCreateThread`), copying `.tdata` and zero-filling `.tbss`.
+     * Allocate per-thread TLS block + TCB for thread 0 (in `LdrInitializeThunk`) and for newly created threads (via a thread-start trampoline wrapped inside `DosCreateThread`), copying `.tdata` and zero-filling `.tbss`. The block goes at the top of the thread's kernel-allocated stack, so the kernel's unmapping of the stack on exit frees it too.
      * Install the arch thread-pointer register (`FS.base` on `amd64`, `TPIDR_EL0` on `aarch64`) via `DosSetThreadPointer(tp)` (**14A**).
      * Supported static TLS relocation types (`DT_RELA` only):
        * `amd64`: `R_X86_64_TPOFF64`, `R_X86_64_DTPMOD64`, `R_X86_64_DTPOFF64`.
@@ -208,7 +209,7 @@ dosdll/                         # Sole runtime library -> dos.dll
   4. Map each `PT_LOAD` segment at `desired_addr = base + (p_vaddr - min_vaddr)` using `DosMapView` (initially `RW` only when relocations must write to non-writable data before `RELRO` flip, otherwise final `R`/`RX`/`RW`; zero-fill any `.bss` tail where `p_memsz > p_filesz` inside mapped `RW` pages).
   5. On failure at any step, roll back via `DosUnmapView(base, span_size)`, `DosCloseHandle(sec)`, and `DosClunk(fid)`.
 * **`LdrInitializeThunk` Startup Sequence (Exact Order):**
-  `doskrnl-ps` starts thread 0 of every new process at `dos.dll!LdrInitializeThunk` (NOT `e_entry`):
+  `doskrnl-ps` starts thread 0 of every new process at `dos.dll!LdrInitializeThunk`, which `dos.dll` is linked to have as its ELF `e_entry` (`-e LdrInitializeThunk`); the exe's `e_entry` is only called at step 8. Thread 0 starts with `rdi`/`x0` = `&DosStartupInfo` and a hidden second argument `rsi`/`x1` = where the exe's vaddr 0 is mapped:
   1. Store the `DosStartupInfo` pointer in `dosdll-rt` (using direct PC-relative writes, **no GOT or `PT_TLS`**). Verify `info.abi_version == DOS_API_VERSION` (else `DosAbort(DOS_ERR_ABI_MISMATCH, ...)`).
   2. Apply `RELATIVE` base relocations for `dos.dll` (if relocated) and the main `*.exe` image. *(Pre-heap, zero dynamic allocations.)*
   3. Pre-seed `dos.dll` (pinned) and the main `*.exe` into the fixed bootstrap module registry table so `DT_NEEDED: dos.dll` resolves to the already-mapped `dos.dll` without mapping a second copy.
@@ -322,6 +323,13 @@ typedef enum DosShutdownMode {
     DOS_SHUT_WRITE = 2,
     DOS_SHUT_BOTH  = 3,
 } DosShutdownMode;
+
+#define DOS_PROT_READ  1u
+#define DOS_PROT_WRITE 2u
+#define DOS_PROT_EXEC  4u /* never together with DOS_PROT_WRITE */
+
+#define DOS_OP_READ  1u /* DosCompletion.op */
+#define DOS_OP_WRITE 2u
 
 /* Fixed 32-byte async completion entry returned by DosWaitMany (6A / 17A). */
 typedef struct DosCompletion {

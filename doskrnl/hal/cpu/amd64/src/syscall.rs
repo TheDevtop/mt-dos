@@ -5,7 +5,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use doskrnl_hal_core::USER_VA_END;
 
-use crate::cpu::{MSR_EFER, MSR_FMASK, MSR_KERNEL_GS_BASE, MSR_LSTAR, MSR_STAR, rdmsr, wrmsr};
+use crate::cpu::{MSR_EFER, MSR_FMASK, MSR_GS_BASE, MSR_KERNEL_GS_BASE, MSR_LSTAR, MSR_STAR, rdmsr, wrmsr};
 use crate::trap::{KCODE, UDATA};
 
 /// User registers at SYSCALL entry, lowest address first. rax carries the
@@ -56,7 +56,11 @@ global_asm!(
     "push r8",
     "push r9",
     "mov rdi, rsp",
+    // Interrupts may come while the kernel handles the call; they must be
+    // off again before GS and the stack go back to the user's.
+    "sti",
     "call mtdos_syscall_dispatch",
+    "cli",
     "pop r9",
     "pop r8",
     "pop r10",
@@ -79,15 +83,18 @@ pub fn set_syscall_handler(f: fn(&mut SyscallFrame)) {
     HANDLER.store(f as usize, Ordering::Release);
 }
 
-/// Sets the stack SYSCALL switches to on this CPU.
+/// Sets the stack SYSCALL and Ring 3 interrupts switch to on this CPU.
 ///
 /// # Safety
 /// rsp must be the 16-byte-aligned top of a mapped kernel stack that stays
 /// valid while user code can trap.
 pub unsafe fn set_kernel_stack(rsp: u64) {
-    // SAFETY: CPU0 is only read by the entry stub, which cannot run while the
-    // kernel is executing this function on the same (single) CPU.
-    unsafe { (*(&raw mut CPU0)).kernel_rsp = rsp };
+    // SAFETY: CPU0 and TSS.rsp0 are only read by the CPU on entry from Ring
+    // 3, which cannot happen while this (single) CPU runs kernel code.
+    unsafe {
+        (*(&raw mut CPU0)).kernel_rsp = rsp;
+        (*(&raw mut crate::trap::TSS)).rsp[0] = rsp;
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -116,7 +123,10 @@ pub unsafe fn init() {
     // SAFETY: these MSRs exist on every amd64 CPU, and the selectors match
     // the GDT installed by trap::init.
     unsafe {
-        wrmsr(MSR_KERNEL_GS_BASE, (&raw mut CPU0) as u64);
+        // The kernel runs with its GS base live; the user's (0) waits in
+        // KERNEL_GS_BASE until swapgs on the way out.
+        wrmsr(MSR_GS_BASE, (&raw mut CPU0) as u64);
+        wrmsr(MSR_KERNEL_GS_BASE, 0);
         wrmsr(MSR_STAR, sysret_base << 48 | (KCODE as u64) << 32);
         wrmsr(MSR_LSTAR, mtdos_syscall_entry as *const () as u64);
         wrmsr(MSR_FMASK, FMASK);

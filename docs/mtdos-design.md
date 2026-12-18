@@ -277,7 +277,7 @@ xtask/                          # Host build/validation CLI (runs with host std)
 | **2a** | `doskrnl-mm` | `doskrnl/mm` | `doskrnl-ke-vm`, `doskrnl-ke-ts`, `doskrnl-hal-core`, `base-abi`, `base-rtl` | Minimal audited (`SAFETY.md`) |
 | **2b** | `doskrnl-msg` | `doskrnl/msg` | `base-proto`, `base-ring`, `doskrnl-ke-vm`, `doskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
 | **2c** | `doskrnl-ns` | `doskrnl/ns` | `doskrnl-msg`, `base-proto`, `doskrnl-ke-vm`, `doskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
-| **2d** | `doskrnl-ps` | `doskrnl/ps` | `doskrnl-ns`, `doskrnl-msg`, `doskrnl-mm`, `doskrnl-ke-vm`, `doskrnl-ke-ts`, `doskrnl-hal-core`, `base-abi`, `base-rtl` | `#![forbid(unsafe_code)]` |
+| **2d** | `doskrnl-ps` | `doskrnl/ps` | `doskrnl-ns`, `doskrnl-msg`, `doskrnl-mm`, `doskrnl-ke-vm`, `doskrnl-ke-ts`, `doskrnl-hal-core`, `base-proto`, `base-abi`, `base-rtl` | `#![forbid(unsafe_code)]` |
 | **3** | `doskrnl-drv` | `doskrnl/drv` | `base-kabi`, `doskrnl-mm`, `doskrnl-ke-vm`, `doskrnl-ke-ts`, `doskrnl-hal-core`, `doskrnl-msg`, `base-proto`, `base-rtl`, `base-abi` | Minimal audited (`SAFETY.md`) |
 | **3** | `doskrnl-sv-srv` | `doskrnl/sv/srv` | `doskrnl-msg`, `base-proto`, `doskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
 | **3** | `doskrnl-sv-proc` | `doskrnl/sv/proc` | `doskrnl-ps`, `doskrnl-msg`, `base-proto`, `doskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
@@ -459,7 +459,7 @@ Even IDs are client-to-server `T`-requests; odd IDs are server-to-client `R`-rep
 
 ### 8.3 Unified `Server` Trait (`base/proto`, Decision 20A)
 
-`doskrnl-msg` remaps per-process `(client, fid)` into channel-unique `server_fid: u32` and `(client, tag)` into channel-unique `server_tag: u16` (up to 65,534 concurrent in-flight requests per channel). Every method receives `ReqCtx { client, tag }` so servers such as `\env\` and `\vol\` know caller identity without out-of-band state:
+`doskrnl-msg` allocates channel-unique `server_fid: u32`s on behalf of each client (recording the owner) and maps async `(client, tag)` into channel-unique `server_tag: u16` (up to 65,534 concurrent in-flight requests per channel). Every method receives `ReqCtx { client, tag }` so servers such as `\env\` and `\vol\` know caller identity without out-of-band state:
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -522,6 +522,8 @@ MT-DOS exposes a unified virtual hierarchy rooted at `\` alongside classic DOS d
 * **Namespace inheritance flags (`ns_flags`):** `DOS_NS_SHARE = 0`, `DOS_NS_COPY = 1`, `DOS_NS_CLEAN = 2`.
 * **Bind mode flags:** `DOS_BIND_REPLACE = 0`, `DOS_BIND_BEFORE = 1`, `DOS_BIND_AFTER = 2`, OR-able with `DOS_BIND_CREATE = 0x10` (`MCREATE` union-dir create flag).
 * **Pipe flags:** `DOS_PIPE_STREAM = 0`, `DOS_PIPE_MSG = 1`.
+* **Protection flags (`prot`):** `DOS_PROT_READ = 1`, `DOS_PROT_WRITE = 2`, `DOS_PROT_EXEC = 4`; `READ` required, `WRITE | EXEC` rejected.
+* **Trap ABI (`amd64`):** `rax` = `DOS_SYS_*`, arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9` (a `DosStr`/`DosBuf` takes two), `DosStatus` in `rax`; a call needing more than six words passes one pointer to an argument struct (`DOS_SYS_CREATE`: `DosCreateArgs`).
 * **Futex flags (18A):** `DOS_WAIT_PRIVATE = 0`, `DOS_WAIT_SHARED = 1` (reserved; returns `DOS_ERR_UNSUPPORTED` in M1).
 * **Entry signature:** `typedef int32_t (*DosEntryFn)(const DosStartupInfo* info);`.
 
@@ -576,6 +578,13 @@ typedef enum DosShutdownMode {
     DOS_SHUT_WRITE = 2,
     DOS_SHUT_BOTH  = 3,
 } DosShutdownMode;
+
+#define DOS_PROT_READ  1u
+#define DOS_PROT_WRITE 2u
+#define DOS_PROT_EXEC  4u /* never together with DOS_PROT_WRITE */
+
+#define DOS_OP_READ  1u /* DosCompletion.op */
+#define DOS_OP_WRITE 2u
 
 /* Fixed 32-byte async completion entry returned by DosWaitMany (6A / 17A). */
 typedef struct DosCompletion {

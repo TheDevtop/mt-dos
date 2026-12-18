@@ -1,0 +1,180 @@
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Sections: every frame allocated when the section is made (13A). A file
+//! section is read in full through its BackingPager at creation.
+
+use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+use base_abi::{DOS_ERR_INVALID_ARG, DOS_ERR_NO_MEM, DOS_PROT_EXEC, DOS_PROT_READ, DOS_PROT_WRITE, DosStatus};
+use doskrnl_hal_core::PhysAddr;
+use doskrnl_ke_ts::Mutex;
+use doskrnl_ke_vm::{alloc_frame, frame_ptr, free_frame};
+
+pub const PAGE: usize = 4096;
+
+/// Supplies a file section's bytes (4A). M1 reads the whole file when the
+/// section is made; Phase 2 will page in through the same trait.
+pub trait BackingPager {
+    /// Reads up to buf.len() bytes at offset; 0 means end of file.
+    fn read(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, DosStatus>;
+}
+
+impl BackingPager for &[u8] {
+    fn read(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, DosStatus> {
+        let d = self.get(offset as usize..).unwrap_or(&[]);
+        let n = d.len().min(buf.len());
+        buf[..n].copy_from_slice(&d[..n]);
+        Ok(n)
+    }
+}
+
+pub fn valid_prot(prot: u32) -> bool {
+    prot & !(DOS_PROT_READ | DOS_PROT_WRITE | DOS_PROT_EXEC) == 0
+        && prot & DOS_PROT_READ != 0
+        && prot & (DOS_PROT_WRITE | DOS_PROT_EXEC) != DOS_PROT_WRITE | DOS_PROT_EXEC
+}
+
+pub struct Section {
+    frames: Vec<PhysAddr>,
+    size: u64,
+    prot: u32,
+    // File-backed: writable views get a private copy.
+    file: bool,
+}
+
+impl Drop for Section {
+    fn drop(&mut self) {
+        for &f in &self.frames {
+            free_frame(f);
+        }
+    }
+}
+
+fn page_of(pa: PhysAddr) -> &'static mut [u8] {
+    // SAFETY: pa is a frame this section owns, mapped in the HHDM; the
+    // kernel only touches it while building the section or for writes the
+    // section's owner asked for.
+    unsafe { core::slice::from_raw_parts_mut(frame_ptr(pa), PAGE) }
+}
+
+impl Section {
+    fn alloc(size: u64, prot: u32, file: bool) -> Result<Section, DosStatus> {
+        if size == 0 || !valid_prot(prot) {
+            return Err(DOS_ERR_INVALID_ARG);
+        }
+        let n = usize::try_from(size.div_ceil(PAGE as u64)).map_err(|_| DOS_ERR_NO_MEM)?;
+        let mut s = Section { frames: Vec::new(), size, prot, file };
+        s.frames.try_reserve_exact(n).map_err(|_| DOS_ERR_NO_MEM)?;
+        for _ in 0..n {
+            s.frames.push(alloc_frame()?);
+        }
+        Ok(s)
+    }
+
+    /// Zeroed anonymous memory.
+    pub fn anon(size: u64, prot: u32) -> Result<Arc<Section>, DosStatus> {
+        Ok(Arc::new(Section::alloc(size, prot, false)?))
+    }
+
+    /// size bytes read through pager; a short file leaves the rest zero.
+    pub fn file(size: u64, prot: u32, pager: &mut dyn BackingPager) -> Result<Arc<Section>, DosStatus> {
+        let s = Section::alloc(size, prot, true)?;
+        let mut off = 0u64;
+        'pages: for &f in &s.frames {
+            let p = page_of(f);
+            let want = (size - off).min(PAGE as u64) as usize;
+            let mut got = 0;
+            while got < want {
+                let n = pager.read(off + got as u64, &mut p[got..want])?;
+                if n == 0 {
+                    break 'pages;
+                }
+                got += n;
+            }
+            off += PAGE as u64;
+        }
+        Ok(Arc::new(s))
+    }
+
+    /// A private anonymous copy of pages [first, first + n).
+    pub(crate) fn copy(&self, first: usize, n: usize) -> Result<Arc<Section>, DosStatus> {
+        let c = Section::alloc((n * PAGE) as u64, (self.prot | DOS_PROT_WRITE) & !DOS_PROT_EXEC, false)?;
+        for (i, &f) in c.frames.iter().enumerate() {
+            page_of(f).copy_from_slice(page_of(self.frames[first + i]));
+        }
+        Ok(Arc::new(c))
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn pages(&self) -> usize {
+        self.frames.len()
+    }
+
+    pub fn prot(&self) -> u32 {
+        self.prot
+    }
+
+    pub fn is_file(&self) -> bool {
+        self.file
+    }
+
+    pub(crate) fn frame(&self, page: usize) -> PhysAddr {
+        self.frames[page]
+    }
+
+    pub(crate) fn write(&self, page: usize, off: usize, data: &[u8]) {
+        page_of(self.frames[page])[off..off + data.len()].copy_from_slice(data);
+    }
+}
+
+/// One PT_LOAD of an image, as the ELF says it.
+#[derive(Debug, Clone, Copy)]
+pub struct Seg {
+    pub vaddr: u64,
+    pub memsz: u64,
+    pub offset: u64,
+    pub filesz: u64,
+    pub prot: u32,
+}
+
+/// A validated executable image: its file section and how to lay it out.
+pub struct Image {
+    pub section: Arc<Section>,
+    pub segs: Vec<Seg>,
+    pub entry: u64,
+}
+
+// Registries are leaves: rank 45, never held across anything else.
+static RINGS: Mutex<(u64, BTreeMap<u64, Arc<Section>>)> = Mutex::new(45, (0, BTreeMap::new()));
+static DOSDLL: Mutex<Option<Arc<Image>>> = Mutex::new(45, None);
+
+/// Publishes a ring section under a fresh opaque id for DosMapRing.
+pub fn register_ring(s: Arc<Section>) -> u64 {
+    let mut r = RINGS.lock();
+    r.0 += 1;
+    let id = r.0;
+    r.1.insert(id, s);
+    id
+}
+
+pub fn unregister_ring(id: u64) {
+    RINGS.lock().1.remove(&id);
+}
+
+pub(crate) fn ring(id: u64) -> Option<Arc<Section>> {
+    RINGS.lock().1.get(&id).cloned()
+}
+
+/// The C:\lib\dos.dll cache slot, mapped into every new process.
+pub fn set_dosdll(img: Image) {
+    *DOSDLL.lock() = Some(Arc::new(img));
+}
+
+pub fn dosdll() -> Option<Arc<Image>> {
+    DOSDLL.lock().clone()
+}

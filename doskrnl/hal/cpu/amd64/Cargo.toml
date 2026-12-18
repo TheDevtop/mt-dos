@@ -5,4 +5,5 @@ edition.workspace = true
 
 [dependencies]
 base-abi = { path = "../../../../base/abi" }
+base-bootabi = { path = "../../../../base/bootabi" }
 doskrnl-hal-core = { path = "../../../../doskrnl/hal/core" }

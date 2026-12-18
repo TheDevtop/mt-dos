@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const BUILD_STD: [&str; 2] = ["-Zbuild-std=core,compiler_builtins", "-Zbuild-std-features=compiler-builtins-mem"];
+const BUILD_STD: [&str; 2] = ["-Zbuild-std=core,compiler_builtins,alloc", "-Zbuild-std-features=compiler-builtins-mem"];
 const SECTOR: usize = 512;
 const PART_KIB: usize = 48 * 1024;
 const PART_LBA: usize = 2048;
@@ -187,8 +187,8 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
     Ok(disk_path)
 }
 
-// What the Slice 2 boot must print, in order.
-const EXPECT: [&str; 8] = [
+// What the boot must print, in order.
+const EXPECT: [&str; 21] = [
     "MT-DOS boot ok",
     "doskrnl ok",
     "hal: gdt idt ok",
@@ -196,6 +196,19 @@ const EXPECT: [&str; 8] = [
     "hal: paging ok",
     "acpi: ",
     "mem: ",
+    "vm: ",
+    "vm: heap ok",
+    "vm: dma ok",
+    "vm: mmio ok",
+    "ts: timer ",
+    "ts: sleep ok",
+    "ts: preempt futex ok",
+    "ts: dpc ok",
+    "ts: ring ok",
+    "ns: walk read ok",
+    "msg: async reply ok",
+    "msg: async read ok",
+    "ps: user process ok",
     "doskrnl halted",
 ];
 
@@ -240,7 +253,7 @@ pub fn test_qemu(root: &Path) -> Result<(), String> {
             break;
         };
         println!("| {line}");
-        if line.contains("[BOOT-ERR]") || line.starts_with("trap ") {
+        if line.contains("[BOOT-ERR]") || line.starts_with("trap ") || line.starts_with("panic: ") {
             err = Some(format!("boot failed: {line}"));
             break;
         }

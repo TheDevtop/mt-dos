@@ -57,6 +57,83 @@ pub const DOS_SHUT_BOTH: u32 = 3;
 pub const DOS_WAIT_PRIVATE: u32 = 0;
 pub const DOS_WAIT_SHARED: u32 = 1;
 
+// Section and view protection. W and X never go together (W^X).
+pub const DOS_PROT_READ: u32 = 1 << 0;
+pub const DOS_PROT_WRITE: u32 = 1 << 1;
+pub const DOS_PROT_EXEC: u32 = 1 << 2;
+
+/// dos.h DosStr / DosBuf: a pointer and a length, never NUL-terminated.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DosStr {
+    pub ptr: usize,
+    pub len: usize,
+}
+
+/// dos.h DosQid: 16 bytes in memory (13 packed on the wire).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DosQid {
+    pub kind: u8,
+    pub _pad: [u8; 3],
+    pub version: u32,
+    pub path: u64,
+}
+
+/// dos.h DosStartupInfo, as the kernel lays it out in a new process.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DosStartupInfo {
+    pub abi_version: u32,
+    pub flags: u32,
+    pub stdin_fid: u32,
+    pub stdout_fid: u32,
+    pub stderr_fid: u32,
+    pub argc: u32,
+    pub argv: usize,
+    pub cwd: DosStr,
+    pub cap_mask: u32,
+    pub reserved0: u32,
+}
+
+/// The argument block of DOS_SYS_CREATE, the one trap needing more than
+/// the six argument registers: its address is the only argument.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DosCreateArgs {
+    pub dir_fid: u32,
+    pub mode: u8,
+    pub kind: u8,
+    pub _pad: u16,
+    pub name: DosStr,
+    pub out_fid: usize,
+    pub out_qid: usize,
+    pub out_iounit: usize,
+}
+
+const _: () = assert!(core::mem::size_of::<DosQid>() == 16);
+const _: () = assert!(core::mem::size_of::<DosStartupInfo>() == 56);
+const _: () = assert!(core::mem::size_of::<DosCreateArgs>() == 48);
+
+// DosCompletion.op
+pub const DOS_OP_READ: u8 = 1;
+pub const DOS_OP_WRITE: u8 = 2;
+
+/// One async completion as DosWaitMany returns it (dos.h DosCompletion).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DosCompletion {
+    pub tag: u16,
+    pub op: u8,
+    pub flags: u8,
+    pub status: DosStatus,
+    pub user_data: u64,
+    pub bytes: u64,
+    pub reserved: u64,
+}
+
+const _: () = assert!(core::mem::size_of::<DosCompletion>() == 32);
+
 // PT_NOTE vendor name and n_type tags (mtdos-design.md §7.2).
 pub const MT_NOTE_NAME: &[u8; 7] = b"MT-DOS\0";
 pub const MT_KIND_EXE: u32 = 0x4D54_0001;

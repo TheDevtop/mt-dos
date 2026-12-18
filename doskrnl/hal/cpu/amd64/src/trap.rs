@@ -3,6 +3,7 @@
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::apic::{self, VEC_SPURIOUS};
 use crate::user;
 
 pub const KCODE: u16 = 0x08;
@@ -43,9 +44,9 @@ pub struct TrapFrame {
 }
 
 #[repr(C, packed)]
-struct Tss {
+pub(crate) struct Tss {
     _r0: u32,
-    rsp: [u64; 3],
+    pub(crate) rsp: [u64; 3],
     _r1: u64,
     ist: [u64; 7],
     _r2: u64,
@@ -78,15 +79,23 @@ static mut GDT: [u64; 8] = [
     0,
     0, // TSS, filled at init
 ];
-static mut TSS: Tss = Tss { _r0: 0, rsp: [0; 3], _r1: 0, ist: [0; 7], _r2: 0, _r3: 0, iomap: 104 };
+pub(crate) static mut TSS: Tss = Tss { _r0: 0, rsp: [0; 3], _r1: 0, ist: [0; 7], _r2: 0, _r3: 0, iomap: 104 };
 static mut IDT: [Gate; 256] = [Gate { off_lo: 0, sel: 0, ist: 0, attr: 0, off_mid: 0, off_hi: 0, _zero: 0 }; 256];
 static mut DF_STACK_MEM: Stack = Stack([0; DF_STACK]);
 
 static HANDLER: AtomicUsize = AtomicUsize::new(0);
+static IRQ_HANDLER: AtomicUsize = AtomicUsize::new(0);
 
 /// Routes every exception the HAL does not fix up itself.
 pub fn set_trap_handler(f: fn(&mut TrapFrame)) {
     HANDLER.store(f as usize, Ordering::Release);
+}
+
+/// Routes interrupt vectors 32-254, called after the EOI with interrupts
+/// disabled, with whether Ring 3 was interrupted. The handler may switch
+/// threads.
+pub fn set_irq_handler(f: fn(u8, bool)) {
+    IRQ_HANDLER.store(f as usize, Ordering::Release);
 }
 
 pub fn read_cr2() -> u64 {
@@ -98,6 +107,20 @@ pub fn read_cr2() -> u64 {
 
 #[unsafe(no_mangle)]
 extern "C" fn mtdos_trap_dispatch(f: &mut TrapFrame) {
+    if f.vector >= 32 {
+        if f.vector == VEC_SPURIOUS as u64 {
+            return;
+        }
+        apic::eoi();
+        let h = IRQ_HANDLER.load(Ordering::Acquire);
+        if h != 0 {
+            // SAFETY: IRQ_HANDLER only ever holds a fn(u8, bool) stored by
+            // set_irq_handler.
+            let h: fn(u8, bool) = unsafe { core::mem::transmute(h) };
+            h(f.vector as u8, f.cs & 3 != 0);
+        }
+        return;
+    }
     if f.vector == 14 && user::fixup(f) {
         return;
     }
@@ -115,7 +138,7 @@ extern "C" fn mtdos_trap_dispatch(f: &mut TrapFrame) {
     }
 }
 
-// One 16-byte stub per exception vector 0-31, so stub v sits at
+// One 16-byte stub per vector 0-255, so stub v sits at
 // mtdos_trap_stubs + 16 * v. Vectors 8, 10-14, 17, 21, 29 and 30 push an
 // error code; the others push a zero in its place.
 global_asm!(
@@ -123,7 +146,7 @@ global_asm!(
     ".global mtdos_trap_stubs",
     "mtdos_trap_stubs:",
     ".set v, 0",
-    ".rept 32",
+    ".rept 256",
     ".balign 16",
     ".if !(v == 8 || (v >= 10 && v <= 14) || v == 17 || v == 21 || v == 29 || v == 30)",
     "push 0",
@@ -132,14 +155,24 @@ global_asm!(
     "jmp mtdos_trap_common",
     ".set v, v + 1",
     ".endr",
+    // Kernel code always runs with the kernel GS base: swap it in when
+    // trapping from Ring 3 (cs at rsp+24) and back out on the way home.
     "mtdos_trap_common:",
     "cld",
+    "test qword ptr [rsp + 24], 3",
+    "jz 1f",
+    "swapgs",
+    "1:",
     "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
     "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
     "mov rdi, rsp",
     "call mtdos_trap_dispatch",
     "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
+    "test qword ptr [rsp + 24], 3",
+    "jz 2f",
+    "swapgs",
+    "2:",
     "add rsp, 16",
     "iretq",
 );
@@ -170,7 +203,7 @@ pub unsafe fn init() {
         (*gdt)[7] = base >> 32;
 
         let idt = &raw mut IDT;
-        for v in 0..32 {
+        for v in 0..256 {
             let h = stubs + 16 * v as u64;
             (*idt)[v] = Gate {
                 off_lo: h as u16,

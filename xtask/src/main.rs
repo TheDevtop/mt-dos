@@ -69,6 +69,7 @@ const DAG: &[(&str, &[&str])] = &[
             "doskrnl-ns",
             "doskrnl-msg",
             "doskrnl-mm",
+            "base-proto",
             "doskrnl-ke-vm",
             "doskrnl-ke-ts",
             "doskrnl-hal-core",

@@ -78,11 +78,18 @@ version = "0.1.0"
 dependencies = [
  "base-abi",
  "base-bootabi",
+ "base-proto",
  "doskrnl-hal-core",
  "doskrnl-hal-cpu-aarch64",
  "doskrnl-hal-cpu-amd64",
  "doskrnl-hal-fw-acpi",
  "doskrnl-hal-plat-vm",
+ "doskrnl-ke-ts",
+ "doskrnl-ke-vm",
+ "doskrnl-mm",
+ "doskrnl-msg",
+ "doskrnl-ns",
+ "doskrnl-ps",
 ]
 
 [[package]]
@@ -102,6 +109,7 @@ name = "doskrnl-hal-cpu-amd64"
 version = "0.1.0"
 dependencies = [
  "base-abi",
+ "base-bootabi",
  "doskrnl-hal-core",
 ]
 
@@ -134,26 +142,62 @@ dependencies = [
 [[package]]
 name = "doskrnl-ke-ts"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "doskrnl-hal-core",
+ "doskrnl-ke-vm",
+]
 
 [[package]]
 name = "doskrnl-ke-vm"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-bootabi",
+ "doskrnl-hal-core",
+]
 
 [[package]]
 name = "doskrnl-mm"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "doskrnl-hal-core",
+ "doskrnl-ke-ts",
+ "doskrnl-ke-vm",
+]
 
 [[package]]
 name = "doskrnl-msg"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "doskrnl-ke-ts",
+]
 
 [[package]]
 name = "doskrnl-ns"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "doskrnl-ke-ts",
+ "doskrnl-msg",
+]
 
 [[package]]
 name = "doskrnl-ps"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "base-rtl",
+ "doskrnl-hal-core",
+ "doskrnl-ke-ts",
+ "doskrnl-mm",
+ "doskrnl-ns",
+]
 
 [[package]]
 name = "doskrnl-sv-dev"

@@ -3,7 +3,7 @@
 //! 4-level page tables, reached through the HHDM.
 
 use base_abi::{DOS_ERR_EXISTS, DOS_ERR_INVALID_ARG, DOS_ERR_NO_MEM, DosStatus};
-use doskrnl_hal_core::{PhysAddr, VirtAddr};
+use doskrnl_hal_core::{PhysAddr, Prot, VirtAddr};
 
 pub const PTE_P: u64 = 1 << 0;
 pub const PTE_W: u64 = 1 << 1;
@@ -64,6 +64,8 @@ pub unsafe fn map_4k(
     if va.0 & 0xFFF != 0 || pa.0 & !PTE_ADDR != 0 {
         return Err(DOS_ERR_INVALID_ARG);
     }
+    // A user page needs U on every level above it too.
+    let user = flags & PTE_U;
     let mut table = root.0 & PTE_ADDR;
     for level in (1..4).rev() {
         // SAFETY: table is a page-table page of root's hierarchy (caller).
@@ -75,8 +77,12 @@ pub unsafe fn map_4k(
         }
         if e & PTE_P == 0 {
             let t = alloc().ok_or(DOS_ERR_NO_MEM)?;
-            e = t.0 & PTE_ADDR | PTE_P | PTE_W;
+            e = t.0 & PTE_ADDR | PTE_P | PTE_W | user;
             // SAFETY: as above; t is a fresh zeroed table page.
+            unsafe { p.write_volatile(e) };
+        } else if e & user != user {
+            e |= user;
+            // SAFETY: as above.
             unsafe { p.write_volatile(e) };
         }
         table = e & PTE_ADDR;
@@ -90,4 +96,111 @@ pub unsafe fn map_4k(
     // SAFETY: as above.
     unsafe { p.write_volatile(pa.0 | flags | PTE_P) };
     Ok(())
+}
+
+/// Clears and returns the 4 KiB leaf for va, if mapped.
+///
+/// # Safety
+/// As translate; nothing may still use the page, and the caller flushes
+/// the TLB.
+pub unsafe fn unmap_4k(root: PhysAddr, va: VirtAddr, hhdm: u64) -> Option<PhysAddr> {
+    let mut table = root.0 & PTE_ADDR;
+    for level in (1..4).rev() {
+        // SAFETY: table is a page-table page of root's hierarchy (caller).
+        let e = unsafe { entry(hhdm, table, index(va.0, level)).read_volatile() };
+        if e & PTE_P == 0 || e & PTE_PS != 0 {
+            return None;
+        }
+        table = e & PTE_ADDR;
+    }
+    // SAFETY: as above.
+    let p = unsafe { entry(hhdm, table, index(va.0, 0)) };
+    // SAFETY: as above.
+    let e = unsafe { p.read_volatile() };
+    if e & PTE_P == 0 {
+        return None;
+    }
+    // SAFETY: as above.
+    unsafe { p.write_volatile(0) };
+    Some(PhysAddr(e & PTE_ADDR))
+}
+
+/// Clears the lower half of root and fills every empty upper-half slot
+/// with a fresh table.
+///
+/// # Safety
+/// As translate; nothing may run from lower-half addresses any more, and
+/// the caller flushes the TLB.
+pub unsafe fn init_kernel(root: PhysAddr, hhdm: u64, alloc: &mut dyn FnMut() -> Option<PhysAddr>) -> Result<(), DosStatus> {
+    let table = root.0 & PTE_ADDR;
+    for i in 0..512 {
+        // SAFETY: root is a valid PML4 in the HHDM (caller).
+        let p = unsafe { entry(hhdm, table, i) };
+        if i < 256 {
+            // SAFETY: as above.
+            unsafe { p.write_volatile(0) };
+            continue;
+        }
+        // SAFETY: as above.
+        if unsafe { p.read_volatile() } & PTE_P == 0 {
+            let t = alloc().ok_or(DOS_ERR_NO_MEM)?;
+            // SAFETY: as above; t is a fresh zeroed table page.
+            unsafe { p.write_volatile(t.0 & PTE_ADDR | PTE_P | PTE_W) };
+        }
+    }
+    Ok(())
+}
+
+pub fn prot_flags(p: Prot) -> u64 {
+    let mut f = 0;
+    if p.write {
+        f |= PTE_W;
+    }
+    if !p.exec {
+        f |= PTE_NX;
+    }
+    if p.user {
+        f |= PTE_U;
+    }
+    if p.device {
+        f |= PTE_PCD | PTE_PWT;
+    }
+    f
+}
+
+/// Copies the kernel half of kernel_root into the fresh root.
+///
+/// # Safety
+/// Both roots are PML4 pages in the HHDM; root is unused and zeroed.
+pub unsafe fn init_user(root: PhysAddr, kernel_root: PhysAddr, hhdm: u64) {
+    for i in 256..512 {
+        // SAFETY: both are page-table pages (caller).
+        unsafe { entry(hhdm, root.0, i).write_volatile(entry(hhdm, kernel_root.0, i).read_volatile()) };
+    }
+}
+
+/// Hands the lower-half table pages below root to free, deepest first.
+///
+/// # Safety
+/// root came from init_user and no CPU uses it.
+pub unsafe fn free_user(root: PhysAddr, hhdm: u64, free: &mut dyn FnMut(PhysAddr)) {
+    // SAFETY: root's lower half holds only tables built by map_4k (caller).
+    unsafe { free_tables(root.0 & PTE_ADDR, 3, 0..256, hhdm, free) };
+}
+
+/// # Safety
+/// table is a level-`level` table whose entries in range are user tables.
+unsafe fn free_tables(table: u64, level: u32, range: core::ops::Range<usize>, hhdm: u64, free: &mut dyn FnMut(PhysAddr)) {
+    for i in range {
+        // SAFETY: table is a page-table page (caller).
+        let e = unsafe { entry(hhdm, table, i).read_volatile() };
+        if e & PTE_P == 0 {
+            continue;
+        }
+        if level > 1 {
+            // SAFETY: e points at a lower-level user table.
+            unsafe { free_tables(e & PTE_ADDR, level - 1, 0..512, hhdm, free) };
+        }
+        free(PhysAddr(e & PTE_ADDR));
+    }
 }
