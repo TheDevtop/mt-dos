@@ -3,7 +3,7 @@
 //! Flattened device tree scanner. parse validates the whole structure block
 //! once; the iterators after it assume that and stop at anything unexpected.
 
-use dos_abi::{DOS_ERR_BAD_FORMAT, DosStatus};
+use base_abi::{DOS_ERR_BAD_FORMAT, DosStatus};
 
 pub const FDT_MAGIC: u32 = 0xd00d_feed;
 pub const MAX_DEPTH: usize = 16;

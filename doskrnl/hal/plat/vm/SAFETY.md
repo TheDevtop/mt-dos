@@ -1,4 +1,4 @@
-# dos-hal-vm safety
+# doskrnl-hal-plat-vm safety
 
 ## Why `unsafe`
 

@@ -5,8 +5,8 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![deny(clippy::missing_safety_doc)]
 
-use dos_abi::DosStatus;
-use dos_boot_abi::{BootInfo, BootMemoryRegion};
+use base_abi::DosStatus;
+use base_bootabi::{BootInfo, BootMemoryRegion};
 
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -75,7 +75,7 @@ pub trait HalCpuCore: Sync {
     unsafe fn port_write_u8(&self, port: u16, val: u8) -> Result<(), DosStatus>;
 }
 
-/// Full zero-cost static trait wired in dos-exec and dos-ke.
+/// Full zero-cost static trait wired in doskrnl-ex and doskrnl-ke-ts.
 pub trait HalCpu: HalCpuCore {
     type Context;
     /// # Safety

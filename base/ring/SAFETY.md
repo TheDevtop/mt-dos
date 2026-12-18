@@ -1,4 +1,4 @@
-# dos-ring safety
+# base-ring safety
 
 ## Why `unsafe`
 

@@ -1,10 +1,10 @@
 [package]
-name = "sm"
+name = "usr-cmd"
 version = "0.1.0"
 edition.workspace = true
 
 [[bin]]
-name = "sm"
+name = "cmd"
 path = "src/main.rs"
 test = false
 bench = false

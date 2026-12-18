@@ -8,7 +8,7 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![deny(clippy::missing_safety_doc)]
 
-use dos_boot_abi::{BootFramebuffer, BootPixelFormat};
+use base_bootabi::{BootFramebuffer, BootPixelFormat};
 
 // CP437 glyphs, 16 rows of one byte each, MSB leftmost. CC BY-SA 4.0; see
 // FONT-LICENSE.

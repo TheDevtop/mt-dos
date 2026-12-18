@@ -5,15 +5,15 @@
 
 use core::arch::{asm, global_asm};
 
-use dos_boot_abi::EarlyUartKind;
-use dos_rtl::elf64::EM_AARCH64;
-use dos_rtl::fdt;
+use base_bootabi::EarlyUartKind;
+use base_rtl::elf64::EM_AARCH64;
+use base_rtl::fdt;
 
 use crate::handoff::Attr;
 
 pub const MACHINE: u16 = EM_AARCH64;
 pub const R_RELATIVE: u32 = 1027;
-pub const ARCH: dos_boot_abi::BootArch = dos_boot_abi::BootArch::Aarch64;
+pub const ARCH: base_bootabi::BootArch = base_bootabi::BootArch::Aarch64;
 
 /// A PL011 at its physical address (identity-mapped by the firmware).
 pub struct Serial {

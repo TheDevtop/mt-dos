@@ -1,4 +1,4 @@
-# dos-exec safety
+# doskrnl-ex safety
 
 ## Why `unsafe`
 

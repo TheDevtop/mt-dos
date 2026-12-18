@@ -1,4 +1,4 @@
-# dos-hal-acpi safety
+# doskrnl-hal-fw-acpi safety
 
 ## Why `unsafe`
 

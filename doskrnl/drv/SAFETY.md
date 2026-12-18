@@ -1,3 +1,3 @@
-# dos-kdrv-loader safety
+# doskrnl-drv safety
 
 No `unsafe` code yet.

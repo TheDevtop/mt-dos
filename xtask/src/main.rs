@@ -9,133 +9,133 @@ mod font;
 mod image;
 
 const BASE: &[&str] = &[
-    "dos-abi",
-    "dos-boot-abi",
-    "dos-ring",
-    "dos-proto",
-    "dos-rtl",
-    "dos-kdrv-abi",
+    "base-abi",
+    "base-bootabi",
+    "base-ring",
+    "base-proto",
+    "base-rtl",
+    "base-kabi",
 ];
 
 const KRNL: &[&str] = &[
-    "dos-hal",
-    "dos-hal-amd64",
-    "dos-hal-aarch64",
-    "dos-hal-acpi",
-    "dos-hal-dt",
-    "dos-hal-pc",
-    "dos-hal-vm",
-    "dos-hal-rpi",
-    "dos-ke",
-    "dos-mm-core",
-    "dos-mm-section",
-    "dos-msg",
-    "dos-ns",
-    "dos-ps",
-    "dos-kdrv-loader",
-    "dos-srv-srv",
-    "dos-srv-proc",
-    "dos-srv-env",
-    "dos-srv-vol",
-    "dos-srv-dev",
-    "dos-srv-pipe",
-    "dos-srv-net",
+    "doskrnl-hal-core",
+    "doskrnl-hal-cpu-amd64",
+    "doskrnl-hal-cpu-aarch64",
+    "doskrnl-hal-fw-acpi",
+    "doskrnl-hal-fw-dt",
+    "doskrnl-hal-plat-pc",
+    "doskrnl-hal-plat-vm",
+    "doskrnl-hal-plat-rpi",
+    "doskrnl-ke-ts",
+    "doskrnl-ke-vm",
+    "doskrnl-mm",
+    "doskrnl-msg",
+    "doskrnl-ns",
+    "doskrnl-ps",
+    "doskrnl-drv",
+    "doskrnl-sv-srv",
+    "doskrnl-sv-proc",
+    "doskrnl-sv-env",
+    "doskrnl-sv-vol",
+    "doskrnl-sv-dev",
+    "doskrnl-sv-pipe",
+    "doskrnl-sv-net",
 ];
 
 // mtdos-design.md §5.3. Crates not listed are an error.
 const DAG: &[(&str, &[&str])] = &[
-    ("dos-abi", &[]),
-    ("dos-boot-abi", &[]),
-    ("dos-ring", &[]),
-    ("dos-proto", &["dos-abi"]),
-    ("dos-rtl", &["dos-abi"]),
-    ("dos-kdrv-abi", &["dos-abi"]),
-    ("dos-hal", &["dos-abi", "dos-boot-abi"]),
-    ("dos-hal-amd64", &["dos-hal", "dos-boot-abi", "dos-abi"]),
-    ("dos-hal-aarch64", &["dos-hal", "dos-boot-abi", "dos-abi"]),
-    ("dos-hal-acpi", &["dos-hal", "dos-boot-abi", "dos-rtl", "dos-abi"]),
-    ("dos-hal-dt", &["dos-hal", "dos-boot-abi", "dos-rtl", "dos-abi"]),
-    ("dos-hal-pc", &["dos-hal", "dos-boot-abi", "dos-abi", "dos-hal-acpi"]),
-    ("dos-hal-vm", &["dos-hal", "dos-boot-abi", "dos-abi", "dos-hal-acpi"]),
-    ("dos-hal-rpi", &["dos-hal", "dos-boot-abi", "dos-abi", "dos-hal-dt"]),
-    ("dos-ke", &["dos-hal", "dos-abi", "dos-rtl"]),
-    ("dos-mm-core", &["dos-ke", "dos-hal", "dos-boot-abi", "dos-abi", "dos-rtl"]),
-    ("dos-mm-section", &["dos-mm-core", "dos-ke", "dos-hal", "dos-abi", "dos-rtl"]),
-    ("dos-msg", &["dos-proto", "dos-ring", "dos-mm-core", "dos-ke", "dos-abi"]),
-    ("dos-ns", &["dos-msg", "dos-proto", "dos-mm-core", "dos-ke", "dos-abi"]),
+    ("base-abi", &[]),
+    ("base-bootabi", &[]),
+    ("base-ring", &[]),
+    ("base-proto", &["base-abi"]),
+    ("base-rtl", &["base-abi"]),
+    ("base-kabi", &["base-abi"]),
+    ("doskrnl-hal-core", &["base-abi", "base-bootabi"]),
+    ("doskrnl-hal-cpu-amd64", &["doskrnl-hal-core", "base-bootabi", "base-abi"]),
+    ("doskrnl-hal-cpu-aarch64", &["doskrnl-hal-core", "base-bootabi", "base-abi"]),
+    ("doskrnl-hal-fw-acpi", &["doskrnl-hal-core", "base-bootabi", "base-rtl", "base-abi"]),
+    ("doskrnl-hal-fw-dt", &["doskrnl-hal-core", "base-bootabi", "base-rtl", "base-abi"]),
+    ("doskrnl-hal-plat-pc", &["doskrnl-hal-core", "base-bootabi", "base-abi", "doskrnl-hal-fw-acpi"]),
+    ("doskrnl-hal-plat-vm", &["doskrnl-hal-core", "base-bootabi", "base-abi", "doskrnl-hal-fw-acpi"]),
+    ("doskrnl-hal-plat-rpi", &["doskrnl-hal-core", "base-bootabi", "base-abi", "doskrnl-hal-fw-dt"]),
+    ("doskrnl-ke-ts", &["doskrnl-hal-core", "base-abi", "base-rtl"]),
+    ("doskrnl-ke-vm", &["doskrnl-ke-ts", "doskrnl-hal-core", "base-bootabi", "base-abi", "base-rtl"]),
+    ("doskrnl-mm", &["doskrnl-ke-vm", "doskrnl-ke-ts", "doskrnl-hal-core", "base-abi", "base-rtl"]),
+    ("doskrnl-msg", &["base-proto", "base-ring", "doskrnl-ke-vm", "doskrnl-ke-ts", "base-abi"]),
+    ("doskrnl-ns", &["doskrnl-msg", "base-proto", "doskrnl-ke-vm", "doskrnl-ke-ts", "base-abi"]),
     (
-        "dos-ps",
+        "doskrnl-ps",
         &[
-            "dos-ns",
-            "dos-msg",
-            "dos-mm-section",
-            "dos-mm-core",
-            "dos-ke",
-            "dos-hal",
-            "dos-abi",
-            "dos-rtl",
+            "doskrnl-ns",
+            "doskrnl-msg",
+            "doskrnl-mm",
+            "doskrnl-ke-vm",
+            "doskrnl-ke-ts",
+            "doskrnl-hal-core",
+            "base-abi",
+            "base-rtl",
         ],
     ),
     (
-        "dos-kdrv-loader",
+        "doskrnl-drv",
         &[
-            "dos-kdrv-abi",
-            "dos-mm-section",
-            "dos-mm-core",
-            "dos-ke",
-            "dos-hal",
-            "dos-msg",
-            "dos-proto",
-            "dos-rtl",
-            "dos-abi",
+            "base-kabi",
+            "doskrnl-mm",
+            "doskrnl-ke-vm",
+            "doskrnl-ke-ts",
+            "doskrnl-hal-core",
+            "doskrnl-msg",
+            "base-proto",
+            "base-rtl",
+            "base-abi",
         ],
     ),
-    ("dos-srv-srv", &["dos-msg", "dos-proto", "dos-ke", "dos-abi"]),
-    ("dos-srv-proc", &["dos-ps", "dos-msg", "dos-proto", "dos-ke", "dos-abi"]),
-    ("dos-srv-env", &["dos-msg", "dos-proto", "dos-ke", "dos-abi"]),
-    ("dos-srv-vol", &["dos-ns", "dos-msg", "dos-proto", "dos-ke", "dos-abi"]),
-    ("dos-srv-dev", &["dos-msg", "dos-proto", "dos-ke", "dos-hal", "dos-abi"]),
+    ("doskrnl-sv-srv", &["doskrnl-msg", "base-proto", "doskrnl-ke-ts", "base-abi"]),
+    ("doskrnl-sv-proc", &["doskrnl-ps", "doskrnl-msg", "base-proto", "doskrnl-ke-ts", "base-abi"]),
+    ("doskrnl-sv-env", &["doskrnl-msg", "base-proto", "doskrnl-ke-ts", "base-abi"]),
+    ("doskrnl-sv-vol", &["doskrnl-ns", "doskrnl-msg", "base-proto", "doskrnl-ke-ts", "base-abi"]),
+    ("doskrnl-sv-dev", &["doskrnl-msg", "base-proto", "doskrnl-ke-ts", "doskrnl-hal-core", "base-abi"]),
     (
-        "dos-srv-pipe",
-        &["dos-msg", "dos-proto", "dos-ring", "dos-mm-core", "dos-ke", "dos-abi"],
+        "doskrnl-sv-pipe",
+        &["doskrnl-msg", "base-proto", "base-ring", "doskrnl-ke-vm", "doskrnl-ke-ts", "base-abi"],
     ),
     (
-        "dos-srv-net",
-        &["dos-msg", "dos-proto", "dos-ring", "dos-mm-core", "dos-ke", "dos-abi", "smoltcp"],
+        "doskrnl-sv-net",
+        &["doskrnl-msg", "base-proto", "base-ring", "doskrnl-ke-vm", "doskrnl-ke-ts", "base-abi", "smoltcp"],
     ),
-    ("dos-boot-vid", &["dos-boot-abi"]),
-    ("dos-boot-efi", &["dos-boot-vid", "dos-boot-abi", "dos-rtl", "dos-abi"]),
-    ("dos-dll-sys", &["dos-abi"]),
-    ("dos-dll-rt", &["dos-dll-sys", "dos-rtl", "dos-abi"]),
-    ("dos-dll-ldr", &["dos-dll-sys", "dos-dll-rt", "dos-rtl", "dos-abi"]),
-    ("dos-dll", &["dos-dll-ldr", "dos-dll-rt", "dos-dll-sys", "dos-abi"]),
-    ("dos-std", &["dos-abi"]),
-    ("dos-kdrv-sdk", &["dos-kdrv-abi", "dos-proto", "dos-abi"]),
-    ("dos-udrv-sdk", &["dos-std", "dos-proto", "dos-ring", "dos-abi"]),
-    ("sm", &["dos-std", "dos-abi", "dos-proto"]),
-    ("cmd", &["dos-std", "dos-abi", "dos-proto"]),
+    ("boot-vid", &["base-bootabi"]),
+    ("boot-efi", &["boot-vid", "base-bootabi", "base-rtl", "base-abi"]),
+    ("dosdll-sys", &["base-abi"]),
+    ("dosdll-rt", &["dosdll-sys", "base-rtl", "base-abi"]),
+    ("dosdll-ldr", &["dosdll-sys", "dosdll-rt", "base-rtl", "base-abi"]),
+    ("dosdll-dll", &["dosdll-ldr", "dosdll-rt", "dosdll-sys", "base-abi"]),
+    ("sdk-std", &["base-abi"]),
+    ("sdk-kdrv", &["base-kabi", "base-proto", "base-abi"]),
+    ("sdk-udrv", &["sdk-std", "base-proto", "base-ring", "base-abi"]),
+    ("usr-sm", &["sdk-std", "base-abi", "base-proto"]),
+    ("usr-cmd", &["sdk-std", "base-abi", "base-proto"]),
 ];
 
-const SYS_DEPS: &[&str] = &["dos-kdrv-sdk", "dos-kdrv-abi", "dos-proto", "dos-abi"];
+const SYS_DEPS: &[&str] = &["sdk-kdrv", "base-kabi", "base-proto", "base-abi"];
 
 // mtdos-design.md §6.3: crates that must forbid unsafe.
 const FORBID: &[&str] = &[
-    "dos-abi",
-    "dos-boot-abi",
-    "dos-proto",
-    "dos-rtl",
-    "dos-msg",
-    "dos-ns",
-    "dos-ps",
-    "dos-srv-srv",
-    "dos-srv-proc",
-    "dos-srv-env",
-    "dos-srv-vol",
-    "dos-srv-dev",
-    "dos-srv-pipe",
-    "dos-srv-net",
-    "sm",
-    "cmd",
+    "base-abi",
+    "base-bootabi",
+    "base-proto",
+    "base-rtl",
+    "doskrnl-msg",
+    "doskrnl-ns",
+    "doskrnl-ps",
+    "doskrnl-sv-srv",
+    "doskrnl-sv-proc",
+    "doskrnl-sv-env",
+    "doskrnl-sv-vol",
+    "doskrnl-sv-dev",
+    "doskrnl-sv-pipe",
+    "doskrnl-sv-net",
+    "usr-sm",
+    "usr-cmd",
 ];
 
 const MPL: &str = "This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.";
@@ -195,7 +195,7 @@ fn main() -> ExitCode {
 
 fn load(root: &Path) -> Result<Vec<Crate>, String> {
     let mut crates = Vec::new();
-    for top in ["base", "doskrnl", "boot", "dosdll", "sdk", "sys", "drv"] {
+    for top in ["base", "doskrnl", "boot", "dosdll", "sdk", "usr", "drv"] {
         walk(&root.join(top), &mut crates)?;
     }
     Ok(crates)
@@ -252,9 +252,9 @@ fn parse(s: &str, dir: &Path) -> Option<Crate> {
 fn checkdeps(crates: &[Crate]) -> Vec<String> {
     let mut errs = Vec::new();
     for c in crates {
-        let allowed: Vec<&str> = if c.name.starts_with("sys-") {
+        let allowed: Vec<&str> = if c.dir.components().any(|p| p.as_os_str() == "drv") {
             SYS_DEPS.to_vec()
-        } else if c.name == "dos-exec" {
+        } else if c.name == "doskrnl-ex" {
             BASE.iter().chain(KRNL).copied().collect()
         } else {
             match DAG.iter().find(|(n, _)| *n == c.name) {
@@ -311,7 +311,7 @@ fn checksafety(crates: &[Crate]) -> Vec<String> {
 // mtdos-design.md §2.1 rule 16.
 fn checklegal(root: &Path) -> Vec<String> {
     let mut files = Vec::new();
-    for top in ["base", "doskrnl", "boot", "dosdll", "sdk", "sys", "drv", "tgt", "xtask"] {
+    for top in ["base", "doskrnl", "boot", "dosdll", "sdk", "usr", "drv", "tgt", "xtask"] {
         sources(&root.join(top), &mut files);
     }
     let mut errs = Vec::new();

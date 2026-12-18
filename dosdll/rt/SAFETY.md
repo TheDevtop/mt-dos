@@ -1,3 +1,3 @@
-# dos-dll-rt safety
+# dosdll-rt safety
 
 No `unsafe` code yet.

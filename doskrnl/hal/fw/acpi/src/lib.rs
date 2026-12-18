@@ -8,8 +8,8 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![deny(clippy::missing_safety_doc)]
 
-use dos_abi::{DOS_ERR_BAD_FORMAT, DOS_ERR_NOT_FOUND, DosStatus};
-use dos_hal::IrqRoute;
+use base_abi::{DOS_ERR_BAD_FORMAT, DOS_ERR_NOT_FOUND, DosStatus};
+use doskrnl_hal_core::IrqRoute;
 
 pub const MAX_IOAPICS: usize = 8;
 const HDR_LEN: usize = 36;

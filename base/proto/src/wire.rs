@@ -1,7 +1,7 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use crate::*;
-use dos_abi::{DOS_ERR_BAD_FORMAT, DOS_ERR_BUFFER_TOO_SMALL, DOS_ERR_INVALID_ARG, DOS_OK, DosStatus};
+use base_abi::{DOS_ERR_BAD_FORMAT, DOS_ERR_BUFFER_TOO_SMALL, DOS_ERR_INVALID_ARG, DOS_OK, DosStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
@@ -488,7 +488,7 @@ mod tests {
         let msgs = [
             Msg::Rattach { qid: q },
             Msg::Tattach { fid: 1, args: b"part=1" },
-            Msg::Rerror { status: dos_abi::DOS_ERR_NOT_FOUND, diag: "no such file" },
+            Msg::Rerror { status: base_abi::DOS_ERR_NOT_FOUND, diag: "no such file" },
             Msg::Tflush { old_tag: 9 },
             Msg::Rflush,
             twalk(1, 2, &["sys", "cmd.exe"]).unwrap(),

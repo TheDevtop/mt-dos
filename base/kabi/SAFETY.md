@@ -1,4 +1,4 @@
-# dos-kdrv-abi safety
+# base-kabi safety
 
 ## Why `unsafe`
 
@@ -10,7 +10,7 @@ share this layout.
 ## Where
 
 Nowhere yet: the crate only declares types. Dereferencing the pointers is the
-job of `dos-kdrv-loader` (kernel side) and `dos-kdrv-sdk` (driver side), each
+job of `doskrnl-drv` (kernel side) and `sdk-kdrv` (driver side), each
 under its own `SAFETY.md`.
 
 ## Invariants the users must keep

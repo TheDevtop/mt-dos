@@ -1,9 +1,9 @@
 [package]
-name = "dos-hal-vm"
+name = "doskrnl-hal-plat-vm"
 version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
-dos-abi = { path = "../../../../base/abi" }
-dos-boot-abi = { path = "../../../../base/bootabi" }
-dos-hal = { path = "../../../../doskrnl/hal/core" }
+base-abi = { path = "../../../../base/abi" }
+base-bootabi = { path = "../../../../base/bootabi" }
+doskrnl-hal-core = { path = "../../../../doskrnl/hal/core" }

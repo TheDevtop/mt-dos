@@ -1,3 +1,3 @@
-# dos-ke safety
+# doskrnl-ke-ts safety
 
 No `unsafe` code yet.

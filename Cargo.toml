@@ -36,8 +36,8 @@ members = [
     "doskrnl/sv/vol",
     "sdk/kdrv",
     "sdk/std",
-    "sys/cmd",
-    "sys/sm",
+    "usr/cmd",
+    "usr/sm",
     "xtask",
 ]
 exclude = ["drv"]

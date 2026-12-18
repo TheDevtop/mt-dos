@@ -1,4 +1,4 @@
-# dos-hal safety
+# doskrnl-hal-core safety
 
 ## Why `unsafe`
 

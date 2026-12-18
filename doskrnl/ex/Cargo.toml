@@ -1,5 +1,5 @@
 [package]
-name = "dos-exec"
+name = "doskrnl-ex"
 version = "0.1.0"
 edition.workspace = true
 
@@ -10,14 +10,14 @@ test = false
 bench = false
 
 [dependencies]
-dos-abi = { path = "../../base/abi" }
-dos-boot-abi = { path = "../../base/bootabi" }
-dos-hal = { path = "../hal/core" }
-dos-hal-acpi = { path = "../hal/fw/acpi" }
-dos-hal-vm = { path = "../hal/plat/vm" }
+base-abi = { path = "../../base/abi" }
+base-bootabi = { path = "../../base/bootabi" }
+doskrnl-hal-core = { path = "../hal/core" }
+doskrnl-hal-fw-acpi = { path = "../hal/fw/acpi" }
+doskrnl-hal-plat-vm = { path = "../hal/plat/vm" }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
-dos-hal-amd64 = { path = "../hal/cpu/amd64" }
+doskrnl-hal-cpu-amd64 = { path = "../hal/cpu/amd64" }
 
 [target.'cfg(target_arch = "aarch64")'.dependencies]
-dos-hal-aarch64 = { path = "../hal/cpu/aarch64" }
+doskrnl-hal-cpu-aarch64 = { path = "../hal/cpu/aarch64" }

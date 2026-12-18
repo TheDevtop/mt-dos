@@ -3,7 +3,7 @@
 //! The UEFI memory map: ExitBootServices retry loop and conversion into
 //! sorted, coalesced BootMemoryRegions.
 
-use dos_boot_abi::{BootMemoryKind, BootMemoryRegion};
+use base_bootabi::{BootMemoryKind, BootMemoryRegion};
 
 use crate::uefi::*;
 use crate::{Fail, Mem, Pages, PAGE};

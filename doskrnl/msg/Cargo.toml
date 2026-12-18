@@ -1,5 +1,5 @@
 [package]
-name = "dos-msg"
+name = "doskrnl-msg"
 version = "0.1.0"
 edition.workspace = true
 

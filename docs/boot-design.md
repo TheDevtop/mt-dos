@@ -3,15 +3,15 @@
 | Field | Value |
 | :--- | :--- |
 | **Bootloader Binaries** | `bootx64.efi` (`amd64` UEFI) · `bootaa64.efi` (`aarch64` UEFI) |
-| **Source Crates** | `dos-boot-efi` (`boot/efi`) · `dos-boot-vid` (`boot/vid`) |
-| **Shared ABI Crate** | `dos-boot-abi` (`base/bootabi`, Decision **30B**) |
+| **Source Crates** | `boot-efi` (`boot/efi`) · `boot-vid` (`boot/vid`) |
+| **Shared ABI Crate** | `base-bootabi` (`base/bootabi`, Decision **30B**) |
 | **Container Format** | UEFI PE32+ application (loads ELF64 `ET_DYN` `doskrnl.exe` with `MT_KIND_KRNL`, **25A**) |
 | **Language & Safety** | Rust `#![no_std]`, minimal audited `unsafe` (`SAFETY.md`), checked arithmetic |
 | **Primary Targets** | `amd64` QEMU/OVMF (**M1**) · Raspberry Pi 4 / 400 `aarch64` UEFI (**M2**) |
 | **Document Version** | 1.1 (Reconciled with Decisions `13A`–`33A` / `22B`) |
 
 **Companion Documents:**
-* **Overall philosophy, constraints, DAG, ELF64 & `dos-proto`:** `mtdos-design.md`
+* **Overall philosophy, constraints, DAG, ELF64 & `base-proto`:** `mtdos-design.md`
 * **Runtime library (`dos.dll`), loader & C ABI:** `dosdll-design.md`
 * **Kernel internals, HAL, subsystems, drivers & boot sequence:** `doskrnl-design.md`
 * **Ordered slices, verification gates & Milestones 1–3:** `roadmap.md`
@@ -20,14 +20,14 @@
 
 ## 1. Purpose, Scope & Design Philosophy
 
-The MT-DOS bootloader (`bootx64.efi` / `bootaa64.efi`) is a **thin, disposable UEFI stage** whose sole job is to transition the platform cleanly from UEFI firmware into `doskrnl.exe` (`doskrnl/ex`) with a validated kernel image (`MT_KIND_KRNL`), an immutable hand-off descriptor (`BootInfo` from `dos-boot-abi`), and an in-memory **boot bundle** (`boot.bnd`) containing the minimal drivers required to mount `C:\`.
+The MT-DOS bootloader (`bootx64.efi` / `bootaa64.efi`) is a **thin, disposable UEFI stage** whose sole job is to transition the platform cleanly from UEFI firmware into `doskrnl.exe` (`doskrnl/ex`) with a validated kernel image (`MT_KIND_KRNL`), an immutable hand-off descriptor (`BootInfo` from `base-bootabi`), and an in-memory **boot bundle** (`boot.bnd`) containing the minimal drivers required to mount `C:\`.
 
 Core design principles:
 
 1. **Disposable Stage, Zero Policy:** Performs no scheduling, no driver orchestration, no TOML/config parsing (**3A**), and no filesystem driver loading of its own. All bootloader memory is reclaimable after Phase 0, and `boot.bnd` is freed after `C:\` mounts in Phase 1.
 2. **PE32+ Loader -> ELF64 OS:** UEFI firmware requires PE32+ `.efi` executables, while MT-DOS uses strict little-endian ELF64 `ET_DYN` binaries (`doskrnl.exe`, `*.exe`, `*.dll`, `sys-*.sys`). This boundary is strictly isolated in `boot/`.
 3. **Read-Only Firmware Media Access:** Reads `\MT-DOS\doskrnl.exe` and `\MT-DOS\boot.bnd` solely through UEFI `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` on the single GPT FAT32 partition serving both ESP and `C:\` in M1/M2 (**23B**). Never links `sys-fat.sys` and never supports NTFS.
-4. **Architecture-Symmetric Hand-Off:** Both `amd64` and `aarch64` populate the exact same `#[repr(C)]` `BootInfo` (`176` bytes, `dos-boot-abi`), establish strict $\text{W} \oplus \text{X}$ higher-half mappings for `doskrnl.exe`, map MMIO/framebuffer separately from Normal Write-Back RAM, and jump with interrupts masked and caches coherent.
+4. **Architecture-Symmetric Hand-Off:** Both `amd64` and `aarch64` populate the exact same `#[repr(C)]` `BootInfo` (`176` bytes, `base-bootabi`), establish strict $\text{W} \oplus \text{X}$ higher-half mappings for `doskrnl.exe`, map MMIO/framebuffer separately from Normal Write-Back RAM, and jump with interrupts masked and caches coherent.
 5. **Fail Loudly and Safely:** Any error before `ExitBootServices` prints clear diagnostics to both early console (GOP framebuffer if present) and serial/UART, then halts cleanly.
 
 ### 1.1 Out of Scope for the Bootloader
@@ -45,12 +45,12 @@ Core design principles:
 
 | Crate | Path | Allowed Internal Dependencies | External Deps | `unsafe` Policy |
 | :--- | :--- | :--- | :--- | :--- |
-| `dos-boot-abi` | `base/bootabi` | *(none)* | Zero | `#![forbid(unsafe_code)]` |
-| `dos-boot-vid` | `boot/vid` | `dos-boot-abi` | Zero | Minimal audited (`SAFETY.md`) |
-| `dos-boot-efi` | `boot/efi` | `dos-boot-vid`, `dos-boot-abi`, `dos-rtl`, `dos-abi` | Zero | Minimal audited (`SAFETY.md`) |
+| `base-bootabi` | `base/bootabi` | *(none)* | Zero | `#![forbid(unsafe_code)]` |
+| `boot-vid` | `boot/vid` | `base-bootabi` | Zero | Minimal audited (`SAFETY.md`) |
+| `boot-efi` | `boot/efi` | `boot-vid`, `base-bootabi`, `base-rtl`, `base-abi` | Zero | Minimal audited (`SAFETY.md`) |
 
 1. **`#![no_std]` Mandatory** across `base/bootabi`, `boot/vid`, and `boot/efi`. Pre-`ExitBootServices` dynamic memory uses UEFI `AllocatePages` / `AllocatePool` safely.
-2. **No Kernel Crate Imports:** `boot/` MUST NOT depend on `doskrnl/hal/*`, `doskrnl/ke/*`, `doskrnl/mm/*`, or any `dos-srv-*` crate. Shared boot hand-off types live strictly in `dos-boot-abi` (**30B**). Early `aarch64` DTB scanning reuses `#![forbid(unsafe_code)]` `dos_rtl::fdt` (**31A**).
+2. **No Kernel Crate Imports:** `boot/` MUST NOT depend on `doskrnl/hal/*`, `doskrnl/ke/*`, `doskrnl/mm/*`, or any `doskrnl-sv-*` crate. Shared boot hand-off types live strictly in `base-bootabi` (**30B**). Early `aarch64` DTB scanning reuses `#![forbid(unsafe_code)]` `base_rtl::fdt` (**31A**).
 3. **Strict `unsafe` Lints & Documentation:** Both `boot/vid` and `boot/efi` MUST enable:
    ```rust
    #![no_std]
@@ -59,7 +59,7 @@ Core design principles:
    #![deny(clippy::missing_safety_doc)]
    ```
    Every `unsafe` block/impl requires a `// SAFETY:` comment, every `unsafe fn` requires `# Safety` docs, and each crate maintains `SAFETY.md`.
-4. **Checked Arithmetic Everywhere:** All UEFI buffers, memory map descriptors, ELF64 phdrs (`dos_rtl::elf64`), FDT nodes (`dos_rtl::fdt`), GOP pixel offsets, and `MTDB` entries use `checked_add`, `checked_mul`, and `checked_sub`.
+4. **Checked Arithmetic Everywhere:** All UEFI buffers, memory map descriptors, ELF64 phdrs (`base_rtl::elf64`), FDT nodes (`base_rtl::fdt`), GOP pixel offsets, and `MTDB` entries use `checked_add`, `checked_mul`, and `checked_sub`.
 5. **Strict $\text{W} \oplus \text{X}$:** `doskrnl.exe` segments are mapped `RX`, `R`, or `RW`—never `RWX`.
 
 ---
@@ -70,14 +70,14 @@ Core design principles:
 
 ```text
 boot/
-  vid/                         # Crate: dos-boot-vid
+  vid/                         # Crate: boot-vid
     Cargo.toml
     SAFETY.md
     src/
       lib.rs                   # Framebuffer console, RAM shadow buffer / clear-and-wrap scroll
       font.rs                  # Embedded fixed-width monospace bitmap font (8x16)
       pixel.rs                 # Checked RGBX / BGRX / Bitmask blitting (with masks)
-  efi/                         # Crate: dos-boot-efi
+  efi/                         # Crate: boot-efi
     Cargo.toml
     SAFETY.md
     src/
@@ -85,12 +85,12 @@ boot/
       uefi.rs                  # Minimal #[repr(C)] UEFI tables, GUIDs & protocols
       fs.rs                    # ESP file loading via EFI_SIMPLE_FILE_SYSTEM_PROTOCOL
       bundle.rs                # MTDB RAM boot bundle parser & validator
-      loader.rs                # dos_rtl::elf64 (MT_KIND_KRNL), segment mapping & RELATIVE relocs
+      loader.rs                # base_rtl::elf64 (MT_KIND_KRNL), segment mapping & RELATIVE relocs
       memmap.rs                # GetMemoryMap retry loop, UEFI type normalization
       handoff.rs               # BootInfo builder & final jump contract
       arch/
         amd64.rs               # 4-level paging, CR3, COM1 early serial, interrupt mask
-        aarch64.rs             # EL2 -> EL1 drop, TCR/MAIR/TTBR, icache/TLB, dos_rtl::fdt UART
+        aarch64.rs             # EL2 -> EL1 drop, TCR/MAIR/TTBR, icache/TLB, base_rtl::fdt UART
 ```
 
 ### 3.2 Build Targets
@@ -126,14 +126,14 @@ A single GPT FAT32 partition serves as both the UEFI ESP and `C:\` in M1/M2 (giv
 1. **Initialize UEFI Handle & Early Output:**
    * Validate non-null `EFI_HANDLE` and `EFI_SYSTEM_TABLE` signature/revision.
    * Disable UEFI watchdog timer (`SetWatchdogTimer(0, ...)`).
-   * Bring up early serial (`COM1` on `amd64`; on `aarch64`, check `EFI_DTB_TABLE_GUID` via `dos_rtl::fdt` (**31A**) to locate `early_uart_phys` / `early_uart_kind` without hardcoded addresses, falling back to UEFI serial protocol pre-exit if needed).
-   * Locate `EFI_GRAPHICS_OUTPUT_PROTOCOL` (GOP), if present, and initialize `dos-boot-vid` (including `red_mask`/`green_mask`/`blue_mask`/`reserved_mask` for `Bitmask` modes). Headless boot (no GOP) MUST succeed cleanly.
+   * Bring up early serial (`COM1` on `amd64`; on `aarch64`, check `EFI_DTB_TABLE_GUID` via `base_rtl::fdt` (**31A**) to locate `early_uart_phys` / `early_uart_kind` without hardcoded addresses, falling back to UEFI serial protocol pre-exit if needed).
+   * Locate `EFI_GRAPHICS_OUTPUT_PROTOCOL` (GOP), if present, and initialize `boot-vid` (including `red_mask`/`green_mask`/`blue_mask`/`reserved_mask` for `Bitmask` modes). Headless boot (no GOP) MUST succeed cleanly.
 2. **Locate ESP & Load Files into RAM:**
    * Open `EFI_LOADED_IMAGE_PROTOCOL` -> `DeviceHandle` -> `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL`.
    * Read `\MT-DOS\doskrnl.exe` into bounded, 4 KiB-aligned `AllocatePages` (`EfiLoaderData`) memory.
    * Read `\MT-DOS\boot.bnd` into contiguous, 4 KiB-aligned `AllocatePages` (`EfiLoaderData`) memory, recording its exact physical span so step 7 marks it `BootMemoryKind::BootBundle`.
 3. **Validate & Map `doskrnl.exe` (ELF64 `ET_DYN`, `MT_KIND_KRNL`):**
-   * Validate using `#![forbid(unsafe_code)]` `dos_rtl::elf64` (phdr-only; ignores `shdr`) requiring:
+   * Validate using `#![forbid(unsafe_code)]` `base_rtl::elf64` (phdr-only; ignores `shdr`) requiring:
      * All 10 validation checks from `mtdos-design.md` §7.3 (magic, `ELFCLASS64`, `ELFDATA2LSB`, `EV_CURRENT`, `ET_DYN`, matching `e_machine`, checked bounds, non-overlapping `PT_LOAD`, `p_vaddr + p_memsz` overflow, congruence, strict $\text{W} \oplus \text{X}$, non-exec `PT_GNU_STACK`, `DT_RELA` only, `e_entry` inside `RX`).
      * Valid `"MT-DOS\0"` (`namesz == 7`) `PT_NOTE` with **`n_type == MT_KIND_KRNL (0x4D54_0004)`** and `boot_abi_version == 1` (**25A**). Reject `MT_KIND_EXE`, `MT_KIND_DLL`, and `MT_KIND_SYS`.
      * Zero `DT_NEEDED`, no `PT_TLS`, no `DT_INIT_ARRAY`.
@@ -143,7 +143,7 @@ A single GPT FAT32 partition serves as both the UEFI ESP and `C:\` in M1/M2 (giv
    * Validate `MTDB` magic, version (`1`), header size, checked `offset + size <= total_bytes`, 4 KiB payload alignment, non-overlapping spans, valid UTF-8 names (no `\`, `/`, `\0`), and **no duplicate entry names**.
    * In M1 (`amd64`), `boot.bnd` carries `sys-virtio-blk.sys` and `sys-fat.sys`. (`sys-ps2kbd.sys` is NOT placed in `boot.bnd`; `sm.exe` loads it from `C:\drv\` per **22B**.)
 5. **Discover Firmware Tables & Emit Bring-Up Marker:**
-   * Scan `ConfigurationTable` for `ACPI_20_TABLE_GUID` (preferred on `amd64`, fallback ACPI 1.0) and `EFI_DTB_TABLE_GUID` (primary on `aarch64`, scanned via `dos_rtl::fdt` for `early_uart_*` per **31A**).
+   * Scan `ConfigurationTable` for `ACPI_20_TABLE_GUID` (preferred on `amd64`, fallback ACPI 1.0) and `EFI_DTB_TABLE_GUID` (primary on `aarch64`, scanned via `base_rtl::fdt` for `early_uart_*` per **31A**).
    * Record `runtime_services_phys` (optional).
    * Emit `"MT-DOS boot ok"` on serial right before exiting boot services during Slice 2 bring-up verification.
 6. **Exit UEFI Boot Services (Canonical Retry Loop):**
@@ -163,14 +163,14 @@ A single GPT FAT32 partition serves as both the UEFI ESP and `C:\` in M1/M2 (giv
      * `doskrnl.exe` `PT_LOAD` segments with strict $\text{W} \oplus \text{X}$ (`RX`, `R`, `RW`) and unmapped guard pages.
      * Higher-half direct map (`HHDM`) covering **RAM only** (Normal Write-Back cacheable).
      * **Dedicated MMIO virtual window** (separate from Normal Write-Back HHDM!) mapping GOP framebuffer (`WC`/`Normal-NC` or `Device-nGnRnE`) and early UART MMIO (`Device-nGnRnE`) to avoid mismatched-attribute aliasing and speculative MMIO faults on `aarch64`.
-     * Temporary identity map of the trampoline jump page (removed by `dos-mm-core` in Phase 0).
+     * Temporary identity map of the trampoline jump page (removed by `doskrnl-ke-vm` in Phase 0).
      * Fresh kernel boot stack (**128 KiB** minimum; **256 KiB recommended in debug builds**) mapped `RW`, non-executable, with an unmapped guard page below.
 8. **Transfer Control to `doskrnl.exe`:**
    * Execute arch quiesce sequence (Section 7) and jump to `kernel_virt_base + e_entry` passing `&BootInfo` (HHDM pointer).
 
 ---
 
-## 5. Early Video & Console Subsystem (`boot/vid`, `dos-boot-vid`)
+## 5. Early Video & Console Subsystem (`boot/vid`, `boot-vid`)
 
 * **Pixel Formats:** Supports `Rgbx8888`, `Bgrx8888`, and 32-bpp `Bitmask` (recording `red_mask`, `green_mask`, `blue_mask`, `reserved_mask` into `BootFramebuffer`). Rejects non-32-bpp modes and `PixelBltOnly` gracefully, falling back to serial.
 * **Checked Blitting:** Computes every byte offset via `(y * stride_pixels + x) * 4` using checked arithmetic against `fb_size`.
@@ -179,7 +179,7 @@ A single GPT FAT32 partition serves as both the UEFI ESP and `C:\` in M1/M2 (giv
 
 ---
 
-## 6. Binary Interface Contracts (`base/bootabi`, `dos-boot-abi`)
+## 6. Binary Interface Contracts (`base/bootabi`, `base-bootabi`)
 
 All structures live in `#![forbid(unsafe_code)]` `base/bootabi` (**30B**), imported solely by `boot/` and `doskrnl/hal/*` + `doskrnl/ex`.
 
@@ -282,7 +282,7 @@ pub struct BootInfo { // 176 bytes, 8-byte aligned, zero implicit padding
 Uncompressed little-endian archive packed by `xtask`:
 * **`BootBundleHeader` (`#[repr(C)]`, 32 bytes):** `magic: [u8; 4]` = `b"MTDB"`, `version: u32` = `1`, `entry_count: u32`, `header_bytes: u32` (`32 + entry_count * 88`, checked math), `total_bytes: u64`, `reserved: u64` = `0`.
 * **`BootBundleEntry` (`#[repr(C)]`, 88 bytes):** `kind: u32` (`1 = SysDriver`, `2 = Dll`, `3 = Exe`, `4 = Blob`), `flags: u32` (bit 0 = boot-critical), `offset: u64` (4 KiB aligned), `size: u64` (`> 0`), `name_len: u16` (`1..=62`), `name: [u8; 62]` (UTF-8, zero-padded, no `\`, `/`, `\0`).
-* **Parser:** `dos_boot_abi::Bundle::parse` (safe, shared by `boot/efi` and the kernel's Phase 1 loader).
+* **Parser:** `base_bootabi::Bundle::parse` (safe, shared by `boot/efi` and the kernel's Phase 1 loader).
 * **Validation:** `offset >= header_bytes`, `offset % 4096 == 0`, checked `offset + size <= total_bytes`, no overlapping ranges, valid UTF-8 names, **no duplicate names**.
 
 ---
@@ -304,14 +304,14 @@ Uncompressed little-endian archive packed by `xtask`:
 * **MMU & Attributes:** Validate `ID_AA64MMFR0_EL1.TGran4` (4 KiB granule supported) and `PARange`. Configure `MAIR_EL1` (Normal Write-Back RAM vs. Normal Non-Cacheable / Device-nGnRnE MMIO), `TCR_EL1`, `TTBR1_EL1` (higher-half `doskrnl.exe` with `UXN`/`PXN` + RAM-only HHDM + **separate MMIO region** for framebuffer & UART), and temporary `TTBR0_EL1` identity trampoline.
 * **Cache Coherency:** Clean D-cache lines for `doskrnl.exe`, `BootInfo`, `boot.bnd`, and page tables to Point of Unification; `ic iallu`; `tlbi vmalle1`; `dsb sy; isb`.
 * **Entry ABI:** `x0` = HHDM pointer to `BootInfo`; `sp` = 16-byte-aligned top of 128 KiB (256 KiB debug) kernel boot stack with guard page below.
-* **Early Serial Discovery (31A):** Parse DTB via `dos_rtl::fdt` (`#![forbid(unsafe_code)]`) to discover `Pl011` or `MiniUart` base address and record `early_uart_kind`/`early_uart_phys`—zero hardcoded board addresses.
+* **Early Serial Discovery (31A):** Parse DTB via `base_rtl::fdt` (`#![forbid(unsafe_code)]`) to discover `Pl011` or `MiniUart` base address and record `early_uart_kind`/`early_uart_phys`—zero hardcoded board addresses.
 
 ---
 
 ## 8. Error Handling & Diagnostics
 
-* **Pre-`ExitBootServices`:** Print `[BOOT-ERR] <step>: <reason> (status=0x...)` to serial and `dos-boot-vid`, then halt (`hlt` / `wfe`). Never silently drop back to the UEFI shell.
-* **Key Error Cases:** Missing `\MT-DOS\doskrnl.exe` or `boot.bnd`; `dos_rtl::elf64` failure (including wrong `MT_KIND_*`, `RWX`, `DT_REL`, overlapping `PT_LOAD`); corrupt/overlapping/duplicate `MTDB` entries; missing ACPI RSDP (`amd64`) or DTB (`aarch64`); unsupported 4 KiB granule on `aarch64`; `ExitBootServices` retry exhaustion; insufficient contiguous RAM.
+* **Pre-`ExitBootServices`:** Print `[BOOT-ERR] <step>: <reason> (status=0x...)` to serial and `boot-vid`, then halt (`hlt` / `wfe`). Never silently drop back to the UEFI shell.
+* **Key Error Cases:** Missing `\MT-DOS\doskrnl.exe` or `boot.bnd`; `base_rtl::elf64` failure (including wrong `MT_KIND_*`, `RWX`, `DT_REL`, overlapping `PT_LOAD`); corrupt/overlapping/duplicate `MTDB` entries; missing ACPI RSDP (`amd64`) or DTB (`aarch64`); unsupported 4 KiB granule on `aarch64`; `ExitBootServices` retry exhaustion; insufficient contiguous RAM.
 * **Post-`ExitBootServices`:** No UEFI calls allowed; draw fatal banner directly via mapped framebuffer or emit raw serial bytes, then halt forever.
 
 ---
@@ -319,7 +319,7 @@ Uncompressed little-endian archive packed by `xtask`:
 ## 9. Verification Gates & Milestone Alignment
 
 Matches `mt_dos_roadmap.md`:
-* `cargo xtask check-deps`: Confirms `dos-boot-abi` has zero deps, `boot/vid` -> `dos-boot-abi`, and `boot/efi` -> `{dos-boot-vid, dos-boot-abi, dos-rtl, dos-abi}`.
+* `cargo xtask check-deps`: Confirms `base-bootabi` has zero deps, `boot/vid` -> `base-bootabi`, and `boot/efi` -> `{boot-vid, base-bootabi, base-rtl, base-abi}`.
 * `cargo xtask check-safety`: Confirms `#![forbid(unsafe_code)]` on `base/bootabi`, `SAFETY.md` and `unsafe` deny lints on `boot/{vid,efi}`.
 * `cargo xtask build --arch amd64`: Produces `bootx64.efi`, packs `boot.bnd` (`sys-virtio-blk.sys`, `sys-fat.sys`), builds single GPT FAT32 image (**23B**).
 * `cargo xtask check-aarch64`: Compile-checks `bootaa64.efi` (`aarch64-unknown-uefi`, **11A**).

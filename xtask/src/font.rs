@@ -1,7 +1,7 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Converts the 8x16 Windows .FON in boot/vid into the raw 256 x 16 byte
-//! glyph table that dos-boot-vid embeds.
+//! glyph table that boot-vid embeds.
 
 use std::fs;
 use std::path::Path;

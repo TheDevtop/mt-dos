@@ -7,7 +7,7 @@ mod wire;
 
 pub use wire::{Header, Msg, decode, encode, twalk};
 
-use dos_abi::{DOS_ERR_INVALID_ARG, DOS_ERR_UNSUPPORTED, DosStatus};
+use base_abi::{DOS_ERR_INVALID_ARG, DOS_ERR_UNSUPPORTED, DosStatus};
 
 pub const PROTO_VERSION: &str = "MTDOS-1.0";
 pub const HEADER_LEN: usize = 7;

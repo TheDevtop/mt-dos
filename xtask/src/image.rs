@@ -43,7 +43,7 @@ pub fn build_elf(root: &Path, ws: &Path, arch: &str, pkg: &str, script: &str, ki
 
 pub fn build_efi(root: &Path, triple: &str) -> Result<(), String> {
     let mut c = cargo(root);
-    c.args(["build", "-q"]).args(BUILD_STD).args(["--target", triple, "-p", "dos-boot-efi"]);
+    c.args(["build", "-q"]).args(BUILD_STD).args(["--target", triple, "-p", "boot-efi"]);
     run(&mut c)
 }
 
@@ -151,7 +151,7 @@ fn read(p: &Path) -> Result<Vec<u8>, String> {
 pub fn build(root: &Path) -> Result<PathBuf, String> {
     let drv = root.join("drv");
     build_efi(root, "x86_64-unknown-uefi")?;
-    build_elf(root, root, "amd64", "dos-exec", "krnl.ld", "--bins")?;
+    build_elf(root, root, "amd64", "doskrnl-ex", "krnl.ld", "--bins")?;
     for p in ["sys-virtio-blk", "sys-fat"] {
         build_elf(root, &drv, "amd64", p, "sys.ld", "--lib")?;
     }
@@ -173,7 +173,7 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
     let img = |s: &str| format!("::{s}");
     run(Command::new("mmd").arg("-i").arg(&part).args([img("/EFI"), img("/EFI/BOOT"), img("/MT-DOS")]))?;
     let copies = [
-        (root.join("target/x86_64-unknown-uefi/debug/dos-boot-efi.efi"), "/EFI/BOOT/BOOTX64.EFI"),
+        (root.join("target/x86_64-unknown-uefi/debug/boot-efi.efi"), "/EFI/BOOT/BOOTX64.EFI"),
         (root.join("target/amd64-unknown-mtdos/debug/doskrnl"), "/MT-DOS/doskrnl.exe"),
         (bnd_path, "/MT-DOS/boot.bnd"),
     ];
@@ -259,9 +259,9 @@ pub fn test_qemu(root: &Path) -> Result<(), String> {
 /// Builds every image the aarch64 gate covers.
 pub fn check_aarch64(root: &Path) -> Result<(), String> {
     build_efi(root, "aarch64-unknown-uefi")?;
-    build_elf(root, root, "aarch64", "dos-exec", "krnl.ld", "--bins")?;
-    build_elf(root, root, "aarch64", "dos-dll", "dll.ld", "--lib")?;
-    for p in ["sm", "cmd"] {
+    build_elf(root, root, "aarch64", "doskrnl-ex", "krnl.ld", "--bins")?;
+    build_elf(root, root, "aarch64", "dosdll-dll", "dll.ld", "--lib")?;
+    for p in ["usr-sm", "usr-cmd"] {
         build_elf(root, root, "aarch64", p, "exe.ld", "--bins")?;
     }
     for p in ["sys-virtio-blk", "sys-fat"] {

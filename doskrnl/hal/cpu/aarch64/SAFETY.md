@@ -1,4 +1,4 @@
-# dos-hal-aarch64 safety
+# doskrnl-hal-cpu-aarch64 safety
 
 ## Why `unsafe`
 

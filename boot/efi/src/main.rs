@@ -23,11 +23,11 @@ use core::fmt::Write;
 use core::mem::size_of;
 use core::ptr;
 
-use dos_boot_abi::{
+use base_bootabi::{
     BOOT_ABI_VERSION, BOOT_STACK_SIZE, BOOT_STACK_TOP, BootFramebuffer, BootInfo, BootMemoryKind, BootMemoryRegion,
     BootPixelFormat, Bundle, EarlyUartKind, FirmwareKind, HHDM_BASE, KERNEL_VIRT_BASE,
 };
-use dos_boot_vid::{Console, ERR_BG, ERR_FG};
+use boot_vid::{Console, ERR_BG, ERR_FG};
 
 use handoff::{Attr, Layout, Tables};
 use memmap::{Known, Map};

@@ -1,4 +1,4 @@
-# dos-boot-vid safety
+# boot-vid safety
 
 ## Why `unsafe`
 

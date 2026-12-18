@@ -4,14 +4,14 @@
 
 use core::arch::{asm, global_asm};
 
-use dos_boot_abi::EarlyUartKind;
-use dos_rtl::elf64::EM_X86_64;
+use base_bootabi::EarlyUartKind;
+use base_rtl::elf64::EM_X86_64;
 
 use crate::handoff::Attr;
 
 pub const MACHINE: u16 = EM_X86_64;
 pub const R_RELATIVE: u32 = 8;
-pub const ARCH: dos_boot_abi::BootArch = dos_boot_abi::BootArch::Amd64;
+pub const ARCH: base_bootabi::BootArch = base_bootabi::BootArch::Amd64;
 
 const COM1: u16 = 0x3F8;
 

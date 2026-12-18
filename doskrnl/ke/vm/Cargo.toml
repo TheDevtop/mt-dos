@@ -1,5 +1,5 @@
 [package]
-name = "dos-mm-core"
+name = "doskrnl-ke-vm"
 version = "0.1.0"
 edition.workspace = true
 

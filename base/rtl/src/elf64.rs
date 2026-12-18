@@ -3,7 +3,7 @@
 //! Phdr-only ELF64 validation (mtdos-design.md §7.3). Section headers are
 //! never read, so stripped and unstripped images load the same.
 
-use dos_abi::{DOS_ERR_BAD_FORMAT, DosStatus, MT_KIND_DLL, MT_KIND_EXE, MT_KIND_KRNL, MT_KIND_SYS, MT_NOTE_NAME};
+use base_abi::{DOS_ERR_BAD_FORMAT, DosStatus, MT_KIND_DLL, MT_KIND_EXE, MT_KIND_KRNL, MT_KIND_SYS, MT_NOTE_NAME};
 
 pub const EM_X86_64: u16 = 62;
 pub const EM_AARCH64: u16 = 183;
@@ -310,7 +310,7 @@ fn decode_note(d: &[u8], kind: u32) -> Result<Note<'_>, DosStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dos_abi::DOS_ERR_BAD_FORMAT as BAD;
+    use base_abi::DOS_ERR_BAD_FORMAT as BAD;
 
     const TEXT: u64 = 0x1000;
     const DATA: u64 = 0x2000;

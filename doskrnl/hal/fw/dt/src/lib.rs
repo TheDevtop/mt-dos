@@ -1,15 +1,15 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Device-tree firmware support over dos_rtl::fdt. Compile-checked in M1.
+//! Device-tree firmware support over base_rtl::fdt. Compile-checked in M1.
 
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![deny(clippy::missing_safety_doc)]
 
-use dos_abi::{DOS_ERR_BAD_FORMAT, DosStatus};
-use dos_boot_abi::EarlyUartKind;
-use dos_rtl::fdt::{self, Fdt, Node};
+use base_abi::{DOS_ERR_BAD_FORMAT, DosStatus};
+use base_bootabi::EarlyUartKind;
+use base_rtl::fdt::{self, Fdt, Node};
 
 fn uart_kind(n: &Node) -> Option<EarlyUartKind> {
     if n.is_compatible("arm,pl011") {

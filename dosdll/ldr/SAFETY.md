@@ -1,3 +1,3 @@
-# dos-dll-ldr safety
+# dosdll-ldr safety
 
 No `unsafe` code yet.

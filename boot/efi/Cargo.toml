@@ -1,16 +1,16 @@
 [package]
-name = "dos-boot-efi"
+name = "boot-efi"
 version = "0.1.0"
 edition.workspace = true
 
 [[bin]]
-name = "dos-boot-efi"
+name = "boot-efi"
 path = "src/main.rs"
 test = false
 bench = false
 
 [dependencies]
-dos-abi = { path = "../../base/abi" }
-dos-boot-abi = { path = "../../base/bootabi" }
-dos-boot-vid = { path = "../vid" }
-dos-rtl = { path = "../../base/rtl" }
+base-abi = { path = "../../base/abi" }
+base-bootabi = { path = "../../base/bootabi" }
+boot-vid = { path = "../vid" }
+base-rtl = { path = "../../base/rtl" }

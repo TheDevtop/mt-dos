@@ -3,8 +3,8 @@
 use core::arch::asm;
 use core::arch::x86_64::__cpuid_count;
 
-use dos_abi::{DOS_ERR_IO, DOS_ERR_UNSUPPORTED, DosStatus};
-use dos_hal::{ArchKind, CpuId, HalCpuCore, Irql, VirtAddr};
+use base_abi::{DOS_ERR_IO, DOS_ERR_UNSUPPORTED, DosStatus};
+use doskrnl_hal_core::{ArchKind, CpuId, HalCpuCore, Irql, VirtAddr};
 
 pub const MSR_EFER: u32 = 0xC000_0080;
 pub const MSR_STAR: u32 = 0xC000_0081;

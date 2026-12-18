@@ -3,14 +3,14 @@
 | Field | Value |
 | :--- | :--- |
 | **System Name** | MT-DOS (*DOS for Modern Times*) |
-| **Kernel Binary** | `doskrnl.exe` (built from `doskrnl/ex`, crate `dos-exec`) |
-| **Runtime Binary** | `dos.dll` (built from `dosdll/dll`, crate `dos-dll`) |
+| **Kernel Binary** | `doskrnl.exe` (built from `doskrnl/ex`, crate `doskrnl-ex`) |
+| **Runtime Binary** | `dos.dll` (built from `dosdll/dll`, crate `dosdll-dll`) |
 | **Document Version** | 2.1 (Reconciled with Decisions `1A`–`12A` and `13A`–`33A` / `22B`) |
 | **Primary Audience** | Human maintainers and AI coding agents implementing MT-DOS |
 | **Target Architectures** | Architecture-independent 64-bit little-endian (`amd64` primary bring-up; `aarch64` CI compile-checked) |
 | **Language & Safety** | Rust `#![no_std]` core, safe-first (`#![forbid(unsafe_code)]` default), strict acyclic Cargo DAG |
 | **Binary Format** | ELF64 (`ELFCLASS64`, `ELFDATA2LSB`, `ET_DYN`) with `.exe`, `.dll`, and `.sys` extensions |
-| **Naming Prefix** | Core/Boot/DLL/SDK: `dos-*` · Ring 0 drv: `sys-*` · Ring 3 drv: `udrv-*` · Utils: `util-*` · Syscalls: `Dos<Action>` · Error: `DosStatus` |
+| **Naming Prefix** | Workspace crates: path-derived (`doskrnl/ke/vm` -> `doskrnl-ke-vm`) · Ring 0 drv: `sys-*` · Ring 3 drv: `udrv-*` · Utils: `util-*` · Syscalls: `Dos<Action>` · Error: `DosStatus` |
 
 **Companion Documents:**
 * **Runtime library (`dos.dll`), loader & C ABI:** `dosdll-design.md`
@@ -29,11 +29,11 @@ MT-DOS (*DOS for Modern Times*) blends three distinct ideas into a minimal, sing
 2. **Safe-Rust-First & Minimal Trusted Computing Base:**
    All core logic defaults to `#![no_std]` and `#![forbid(unsafe_code)]`. Where hardware interaction, atomic rings, loaders, or C ABIs demand `unsafe`, it is isolated behind typed contracts, minimal audited modules, and three-tier safety documentation. Core crates maintain zero external `crates.io` dependencies (with one strictly isolated, audited exception for Milestone 1–4 networking: `smoltcp`, Option Y).
 3. **Strict Acyclic Layering & Clean Contracts:**
-   Every subsystem connects through a strict directed acyclic graph (DAG) with cycle-breaking trait hooks wired exclusively at the composition root (`doskrnl/ex`). Out-of-tree drivers (Ring 0 `*.sys` and Ring 3 `udrv-*.exe`) compile independently against stable ABI/protocol contracts (`dos-kdrv-abi`, `dos-proto`) and never reach into kernel internals.
+   Every subsystem connects through a strict directed acyclic graph (DAG) with cycle-breaking trait hooks wired exclusively at the composition root (`doskrnl/ex`). Out-of-tree drivers (Ring 0 `*.sys` and Ring 3 `udrv-*.exe`) compile independently against stable ABI/protocol contracts (`base-kabi`, `base-proto`) and never reach into kernel internals.
 4. **Unified Binary & Runtime Model:**
    All executables, shared libraries, kernel images, and kernel drivers share one strict, stripped-safe little-endian ELF64 `ET_DYN` container validated solely through program headers (`phdr`) and distinct `PT_NOTE` kind tags (`MT_KIND_KRNL`, `MT_KIND_EXE`, `MT_KIND_DLL`, `MT_KIND_SYS`) with mandatory $\text{W} \oplus \text{X}$ enforcement. In user space, `dos.dll` is the single runtime library required by native programs—eliminating the multi-DLL web of legacy platforms.
 5. **Single Protocol for Everything:**
-   A lightweight 7-byte little-endian 9P2000-inspired wire codec (`dos-proto`) unifies Ring 0 built-in servers, loadable `*.sys` drivers, and Ring 3 `udrv-*.exe` driver servers behind a single `Server` trait with explicit caller context (`ReqCtx`). High-throughput bulk data bypasses message framing via lock-free shared-memory `dos-ring` sections.
+   A lightweight 7-byte little-endian 9P2000-inspired wire codec (`base-proto`) unifies Ring 0 built-in servers, loadable `*.sys` drivers, and Ring 3 `udrv-*.exe` driver servers behind a single `Server` trait with explicit caller context (`ReqCtx`). High-throughput bulk data bypasses message framing via lock-free shared-memory `base-ring` sections.
 6. **Clean Ring 0 / Ring 3 Separation:**
    The kernel never parses configuration files (TOML belongs exclusively in Ring 3 `sm.exe`), never performs path lookups during binary or driver loading (callers pass open `DosFid` handles), never exposes BSD sockets (networking is entirely file-based under `\net\`), and enforces a minimal drop-only capability bitmask (`cap_mask`) on spawned processes to prevent `DOS_NS_CLEAN` sandboxes from escalating into Ring 0.
 
@@ -49,16 +49,16 @@ Before creating files, adding dependencies, or editing code anywhere in MT-DOS, 
 2. **MUST** use `#![no_std]` in `base/*`, `doskrnl/*`, `boot/*`, `dosdll/*`, `drv/sys/*`, and Milestone 1 user binaries (`sm.exe`, `cmd.exe`). Heap allocation uses `extern crate alloc` only after the crate's allocator is initialized.
 3. **MUST** place `#![forbid(unsafe_code)]` at the crate root of every crate not explicitly authorized to use `unsafe` in Section 6.3.
 4. **MUST** isolate any required `unsafe` block to the smallest possible module, enable `#![deny(unsafe_op_in_unsafe_fn)]`, `#![deny(clippy::undocumented_unsafe_blocks)]`, and `#![deny(clippy::missing_safety_doc)]`, add a `// SAFETY:` comment above every `unsafe` block/impl, add `# Safety` docs to every `unsafe fn`, and maintain a crate-level `SAFETY.md`.
-5. **MUST NOT** add any third-party crate to `base/` or `doskrnl/`, with **one sole audited exception (Option Y)**: `smoltcp` (with `default-features = false`, `#![no_std]`) strictly inside `doskrnl/sv/net` (`dos-srv-net`). Because `#![forbid(unsafe_code)]` does not constrain dependencies, `xtask check-safety` MUST explicitly audit the `unsafe` footprint of `smoltcp` and its allowlisted transitive crates.
+5. **MUST NOT** add any third-party crate to `base/` or `doskrnl/`, with **one sole audited exception (Option Y)**: `smoltcp` (with `default-features = false`, `#![no_std]`) strictly inside `doskrnl/sv/net` (`doskrnl-sv-net`). Because `#![forbid(unsafe_code)]` does not constrain dependencies, `xtask check-safety` MUST explicitly audit the `unsafe` footprint of `smoltcp` and its allowlisted transitive crates.
 6. **MUST NOT** place architecture-specific registers, instructions, port I/O, page-table constants, interrupt-controller logic, ACPI/DT parsing, or hardcoded physical addresses outside `doskrnl/hal/*` (and syscall trap stubs in `dosdll/sys`, or minimal boot transition code in `boot/efi/src/arch/*`).
-7. **MUST** use **backslash (`\`)** as the canonical path separator in `dos-ns` (`SEP = '\\'`). **MUST** reject any path containing `/` with `DOS_ERR_INVALID_ARG`. **MUST NOT** implement POSIX `/` root paths or NT UNC `\\server\share` syntax.
-8. **MUST** keep filesystem and device servers completely unaware of drive letters (`A:`–`Z:`) and path separators. `dos-ns` parses paths and transmits pre-split segment slices in `Twalk`.
+7. **MUST** use **backslash (`\`)** as the canonical path separator in `doskrnl-ns` (`SEP = '\\'`). **MUST** reject any path containing `/` with `DOS_ERR_INVALID_ARG`. **MUST NOT** implement POSIX `/` root paths or NT UNC `\\server\share` syntax.
+8. **MUST** keep filesystem and device servers completely unaware of drive letters (`A:`–`Z:`) and path separators. `doskrnl-ns` parses paths and transmits pre-split segment slices in `Twalk`.
 9. **MUST** pass open `DosFid` handles (never path strings) into kernel calls that load binaries (`DosCreateProcess`, `DosLoadDriver`) to prevent Ring 0 path lookups and TOCTOU races. `exe_fid` MUST be opened read-only and is borrowed (caller clunks it).
-10. **MUST** keep `dos.dll` as the **only** runtime `.dll` required for regular `main()` programs and standard libraries (`dos-std`, C runtimes, future Rust `std` PAL).
+10. **MUST** keep `dos.dll` as the **only** runtime `.dll` required for regular `main()` programs and standard libraries (`sdk-std`, C runtimes, future Rust `std` PAL).
 11. **MUST** enforce strict $\text{W} \oplus \text{X}$ (`RX` / `R` / `RW`, never `RWX`) on every loaded ELF64 binary (`doskrnl.exe`, `*.exe`, `*.dll`, `*.sys`).
-12. **MUST** use checked arithmetic (`checked_add`, `checked_mul`, `checked_sub`) when parsing ELF64 headers, FDT blobs, `dos-proto` frames, partition tables, filesystem structures, or user-supplied buffer sizes.
-13. **MUST** prefix core crate names with `dos-`, Ring 0 drivers with `sys-` (`sys-*.sys`), Ring 3 drivers with `udrv-` (`udrv-*.exe`), syscalls with `Dos<Action>`, and errors with `DosStatus`. **MUST NOT** use `nt-` prefixes, `Nt*` syscall names, or `ntdll.dll`.
-14. **MUST** keep `drv/` excluded from the kernel Cargo workspace so `sys-*.sys` and `udrv-*.exe` drivers compile independently against stable `dos-kdrv-abi` / `dos-proto` contracts.
+12. **MUST** use checked arithmetic (`checked_add`, `checked_mul`, `checked_sub`) when parsing ELF64 headers, FDT blobs, `base-proto` frames, partition tables, filesystem structures, or user-supplied buffer sizes.
+13. **MUST** name every workspace crate after its path, with `/` replaced by `-` (`base/abi` -> `base-abi`, `doskrnl/ke/vm` -> `doskrnl-ke-vm`); out-of-tree driver crates keep their artifact names. **MUST** prefix Ring 0 drivers with `sys-` (`sys-*.sys`), Ring 3 drivers with `udrv-` (`udrv-*.exe`), syscalls with `Dos<Action>`, and errors with `DosStatus`. **MUST NOT** use `nt-` prefixes, `Nt*` syscall names, or `ntdll.dll`.
+14. **MUST** keep `drv/` excluded from the kernel Cargo workspace so `sys-*.sys` and `udrv-*.exe` drivers compile independently against stable `base-kabi` / `base-proto` contracts.
 15. **MUST** run `xtask` verification gates (see `mt_dos_roadmap.md`) before claiming a milestone or subsystem complete.
 16. **MUST** start every source file (`*.rs`, `*.ld`, and any future C/asm sources) with the MPL 2.0 notice: `This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.` (as a `//` or `/* */` comment).
 
@@ -71,13 +71,13 @@ Do **not** introduce the following during Milestone 1 unless explicitly instruct
 * SHA-256 manifest pinning or Ed25519 signature verification for `.sys` drivers (**9C**).
 * Unified kernel/FS page cache implementation (only define the `BackingPager` trait hook per **4A**; M1 uses eager `Tread` COW sections per **13A**).
 * SMP Application Processor (AP) bring-up or IPI shootdowns (only keep per-CPU struct layout, `Irql` tokens, and global lock-rank assertions SMP-ready per **5A**).
-* Upstream Rust `library/std` PAL (`pal::mtdos`) (use `#![no_std]` + `dos-std` for M1 per **8A**).
-* Graphics/GUI stack (`\dev\draw`, `\dev\mouse`, `wm.exe`, `dos-draw`).
+* Upstream Rust `library/std` PAL (`pal::mtdos`) (use `#![no_std]` + `sdk-std` for M1 per **8A**).
+* Graphics/GUI stack (`\dev\draw`, `\dev\mouse`, `wm.exe`, `sdk-draw`).
 * USB HID / mouse drivers (only COM1 serial RX + `amd64` `sys-ps2kbd.sys` are in M1 per **22B**).
-* Live NIC drivers, live IPv4 TCP/UDP traffic, IPv6, DHCP, or DNS inside `dos-srv-net` (M1 keeps `\net\` loopback/stub only per **24A**).
+* Live NIC drivers, live IPv4 TCP/UDP traffic, IPv6, DHCP, or DNS inside `doskrnl-sv-net` (M1 keeps `\net\` loopback/stub only per **24A**).
 * Dynamic TLS (`DTV`, `__tls_get_addr`, `R_AARCH64_TLSDESC`) for runtime-loaded `*.dll`s (**27A**).
 * Cross-process shared-section futex keying (`DOS_WAIT_SHARED`, **18A**).
-* Real Raspberry Pi hardware drivers (keep `dos-hal-dt` / `dos-hal-rpi` traits clean and `aarch64` QEMU `virt` compile-checked only per **11A**).
+* Real Raspberry Pi hardware drivers (keep `doskrnl-hal-fw-dt` / `doskrnl-hal-plat-rpi` traits clean and `aarch64` QEMU `virt` compile-checked only per **11A**).
 
 ---
 
@@ -89,14 +89,14 @@ All choices below are final. Do not re-open or introduce conflicting designs.
 
 | ID | Topic | Locked Choice | Implementation Consequence |
 | :--- | :--- | :--- | :--- |
-| **1A** | `dos-proto` wire format | Custom 9P2000-style LE binary codec | 7-byte header: `size[4] msg_type[1] tag[2] payload[...]`. Zero third-party serde crates. |
+| **1A** | `base-proto` wire format | Custom 9P2000-style LE binary codec | 7-byte header: `size[4] msg_type[1] tag[2] payload[...]`. Zero third-party serde crates. |
 | **2A** | Path case sensitivity | Hybrid prefix/server rule | ASCII case-insensitive for `\` mount prefixes and `A:`–`Z:` roots; target server controls case below mount point. |
 | **3A** | Config file format | TOML in Ring 3 only | `C:\cfg\*.toml` and `C:\cfg\mounts` parsed strictly by `sm.exe`. Kernel and bootloader **never** parse TOML. |
 | **4A** | Page-cache coherency | Two-phase | Phase 1 (M1): FS servers own cache; sections use eager `Tread` COW (**13A**). Reserve `BackingPager` hook for Phase 2. |
 | **5A** | Concurrency model | Single-core bring-up, SMP-ready | One CPU executes in M1; use `PerCpu` structs, `Irql` tokens, and global lock-rank table from Day 1. |
-| **6A** | Async multiplexing | Tagged `dos-msg` + completion ring | Concurrent requests with `tag: u16`, `DosFlush(old_tag)` cancellation, and `DosWaitMany` returning 32-byte `DosCompletion`s. |
-| **7A / Opt Y** | `dos-srv-net` stack | `smoltcp` behind `NetEngine` trait | Sole audited third-party crate in `doskrnl/sv/net` (`default-features = false`, `#![no_std]`). |
-| **8A** | `dos.dll` & Rust `std` | `dos-std` first, `std` PAL later | M1 programs use `#![no_std]` + `dos-std` linking `dos.dll` only. Defer `pal::mtdos` until ABI stabilizes. |
+| **6A** | Async multiplexing | Tagged `doskrnl-msg` + completion ring | Concurrent requests with `tag: u16`, `DosFlush(old_tag)` cancellation, and `DosWaitMany` returning 32-byte `DosCompletion`s. |
+| **7A / Opt Y** | `doskrnl-sv-net` stack | `smoltcp` behind `NetEngine` trait | Sole audited third-party crate in `doskrnl/sv/net` (`default-features = false`, `#![no_std]`). |
+| **8A** | `dos.dll` & Rust `std` | `sdk-std` first, `std` PAL later | M1 programs use `#![no_std]` + `sdk-std` linking `dos.dll` only. Defer `pal::mtdos` until ABI stabilizes. |
 | **9C** | `.sys` verification | Minimal MVP check | Validate ELF64 header, `e_machine`, `PT_NOTE` (`MT_KIND_SYS`), and `KDRV_ABI_VERSION`. No crypto checks in M1. |
 | **10B** | Third-party deps | Zero external crates in core | Zero `crates.io` deps in `base/` and `doskrnl/` except Option Y (`smoltcp` + allowlist in `xtask/`). |
 | **11A** | Bring-up targets | `amd64` QEMU/OVMF + `sys-fat` | Primary test loop on `amd64` QEMU/OVMF; `aarch64` QEMU `virt` MUST compile-check in CI on every change. |
@@ -106,9 +106,9 @@ All choices below are final. Do not re-open or introduce conflicting designs.
 
 | ID | Topic | Locked Choice | Implementation Consequence |
 | :--- | :--- | :--- | :--- |
-| **13A** | Multi-segment mapping & M1 sections | `DosReserveRange` + `desired_addr` + `len` on `DosUnmapView`; eager `Tread` COW in M1 | Keeps ELF policy in `dos-dll-ldr`; unblocks M1 file-backed sections before Phase 2 `BackingPager`. |
+| **13A** | Multi-segment mapping & M1 sections | `DosReserveRange` + `desired_addr` + `len` on `DosUnmapView`; eager `Tread` COW in M1 | Keeps ELF policy in `dosdll-ldr`; unblocks M1 file-backed sections before Phase 2 `BackingPager`. |
 | **14A** | Missing v1 `dos.h` syscalls | Full set in `DOS_API_VERSION = 1` | Adds `DosWaitProcess`, `DosWaitThread`, `DosCloseHandle`, `DosSetCwd`/`DosGetCwd`, `DosWstat`, `DosMapRing`, `DosSetThreadPointer`, `DosPostSrv`. |
-| **15A** | Ring 3 server publishing | Plan 9 pipe-post into `\srv\<name>` | Server allocates `DosPipe`, posts server end via `DosPostSrv`, and speaks `dos-proto` over the local end. |
+| **15A** | Ring 3 server publishing | Plan 9 pipe-post into `\srv\<name>` | Server allocates `DosPipe`, posts server end via `DosPostSrv`, and speaks `base-proto` over the local end. |
 | **16A** | `DOS_NS_CLEAN` sandbox boundary | Drop-only `cap_mask: u32` on `DosCreateProcess` | `DOS_CAP_LOAD_DRV`, `DOS_CAP_MOUNT`, `DOS_CAP_SPAWN`, `DOS_CAP_HW_ACCESS`; child gets `parent & cap_mask`. |
 | **17A** | Completion ring & async buffers | Per-thread ring; slot reserved on submit; M1 bounce buffers | Returns `DOS_ERR_WOULD_BLOCK` when ring full; prevents use-after-unmap in Ring 0. |
 | **18A** | Futex keying | 4-byte aligned `(AddressSpaceId, va)` in M1 | Spurious wakeups permitted; reserves `DOS_WAIT_SHARED` for `(section_id, offset)` later. |
@@ -117,16 +117,16 @@ All choices below are final. Do not re-open or introduce conflicting designs.
 | **21A** | `HostApi` / `DriverVtable` v1 | Expanded stable v1 driver ABI | Adds client-channel IPC, PCI config R/W, `unmap_mmio`/`dealloc_dma`/DMA sync, time, sleep/yield, arch-gated port I/O, `on_flush`, IRQL rules. |
 | **22B** | M1 interactive console input | **COM1 serial RX + Ring 0 `sys-ps2kbd.sys` in M1** | Typing works in both QEMU GUI display and headless `-nographic` serial; `sys-ps2kbd.sys` is `amd64`-only (`boot = false`). |
 | **23B** | Boot disk & partition layout | Single GPT FAT32 partition (ESP + `C:\`) | Minimal MBR/GPT parser inside `sys-fat.sys` for M1/M2; unified disk image across QEMU and Pi 4. |
-| **24A** | `dos-srv-net` (`smoltcp`, Option Y) | Audit `smoltcp` `unsafe`; add `dos-mm-core` + `NetDeviceHook`; loopback/stub in M1 | IPv4 TCP/UDP in M2+; IPv6/DHCP/DNS deferred. |
+| **24A** | `doskrnl-sv-net` (`smoltcp`, Option Y) | Audit `smoltcp` `unsafe`; add `doskrnl-ke-vm` + `NetDeviceHook`; loopback/stub in M1 | IPv4 TCP/UDP in M2+; IPv6/DHCP/DNS deferred. |
 | **25A** | Kernel `PT_NOTE` kind tag | Dedicated `MT_KIND_KRNL = 0x4D54_0004` | Hard boundary: `boot/` accepts `MT_KIND_KRNL` only; `DosCreateProcess` accepts `MT_KIND_EXE` only. |
 | **26B** | `LdrUnload(dos.dll)` & cycles | `DOS_ERR_BUSY` on `dos.dll`; reject circular `DT_NEEDED` | Circular dependency graph returns `DOS_ERR_BAD_FORMAT`. |
 | **27A** | DLL search path & dynamic TLS | `\lib\` only; forbid `PT_TLS` in `LdrLoad` DLLs (M1) | Avoids exe-dir DLL hijacking; defers `DTV` / `__tls_get_addr` / `R_AARCH64_TLSDESC`. |
-| **28A** | `DosExitProcess` & destructors | `dos-dll-rt` wrapper runs `DT_FINI_ARRAY` before raw exit trap | `DosAbort` invokes raw exit trap directly, bypassing destructors. |
-| **29A** | `dos-dll-rt` heap | Segregated-freelist/slab arena over 64 KiB–1 MiB sections | Keeps `(ptr, size, align)` ABI for `dos-std`; `sdk/crt` adds size headers for `free`. |
-| **30B** | `BootInfo` / `MTDB` crate | New `base/bootabi` (`dos-boot-abi`) crate | Shared solely by `boot/` and `doskrnl/hal/*`; keeps UEFI structs out of `dos-abi`. |
-| **31A** | `aarch64` UART & VirtIO transport | `#![forbid(unsafe_code)]` `dos-rtl::fdt`; PCI + MMIO VirtIO | Reused by `bootaa64.efi` and `dos-hal-dt`; no hardcoded board addresses. |
+| **28A** | `DosExitProcess` & destructors | `dosdll-rt` wrapper runs `DT_FINI_ARRAY` before raw exit trap | `DosAbort` invokes raw exit trap directly, bypassing destructors. |
+| **29A** | `dosdll-rt` heap | Segregated-freelist/slab arena over 64 KiB–1 MiB sections | Keeps `(ptr, size, align)` ABI for `sdk-std`; `sdk/crt` adds size headers for `free`. |
+| **30B** | `BootInfo` / `MTDB` crate | New `base/bootabi` (`base-bootabi`) crate | Shared solely by `boot/` and `doskrnl/hal/*`; keeps UEFI structs out of `base-abi`. |
+| **31A** | `aarch64` UART & VirtIO transport | `#![forbid(unsafe_code)]` `base-rtl::fdt`; PCI + MMIO VirtIO | Reused by `bootaa64.efi` and `doskrnl-hal-fw-dt`; no hardcoded board addresses. |
 | **32A** | Ring 3 DMA without IOMMU | `DOS_CAP_HW_ACCESS` direct-DMA mode (M2) | Explicitly non-DMA-isolated without IOMMU; upgrades to IOMMU domains in M3. |
-| **33A** | Naming, layout & doc alignment | `sys-*.sys` / `udrv-*.exe`, `C:\sys\` vs `C:\bin\`, drop `dos-ring -> dos-abi` | `sm.exe` skips `boot = true` in `drivers.toml`; standardizes all 5 companion specs. |
+| **33A** | Naming, layout & doc alignment | `sys-*.sys` / `udrv-*.exe`, `C:\sys\` vs `C:\bin\`, drop `base-ring -> base-abi` | `sm.exe` skips `boot = true` in `drivers.toml`; standardizes all 5 companion specs. |
 
 ---
 
@@ -141,12 +141,12 @@ Do **not** confuse MT-DOS concepts with classic Windows NT 5.0 (2000), Unix/POSI
 | **`sm.exe`** | Session Manager & supervisor in `C:\sys\sm.exe` (first Ring 3 process; parses `C:\cfg\*`, spawns non-boot drivers, mounts secondary volumes, launches `cmd.exe`). | Not `smss.exe` + `services.exe` + `winlogon.exe` split across 3 daemons. |
 | **`cmd.exe`** | Native MT-DOS CLI shell in `C:\sys\cmd.exe` (uses `DosPipe` + `DosWaitProcess`). | Not a Win32 console app hosted by `csrss.exe`. |
 | **`DosFid` (`fid`)** | Per-process `u32` handle referencing `(ChannelId, server_fid, Qid, offset, mode)` in `ProcessIoState`. | Not a typed NT kernel object pointer (`FILE_OBJECT`, `KEY_BODY`, `EVENT`). |
-| **`dos-proto` Server** | Any Ring 0 crate, `sys-*.sys`, or Ring 3 `udrv-*.exe` implementing `Server` (or speaking `dos-proto` over a posted pipe). | Not an NT WDM driver using IRPs and `IO_STACK_LOCATION`. |
+| **`base-proto` Server** | Any Ring 0 crate, `sys-*.sys`, or Ring 3 `udrv-*.exe` implementing `Server` (or speaking `base-proto` over a posted pipe). | Not an NT WDM driver using IRPs and `IO_STACK_LOCATION`. |
 | **`sys-*.sys`** | Dynamically loadable **Ring 0** ELF64 driver (`ET_DYN`, `MT_KIND_SYS`, `HostApi`/`DriverVtable`). | Not a PE32+ file importing `ntoskrnl.exe` symbols. |
 | **`udrv-*.exe`** | Dynamically loadable **Ring 3** ELF64 driver server (e.g., `udrv-xhci.exe`). No `.udrv` extension is used. | Not a privileged kernel module. |
 | **`\`** (System root) | Root of OS virtual namespaces (`\proc\`, `\env\`, `\srv\`, `\vol\`, `\pipe\`, `\net\`, `\dev\`, `\lib\`). | Not a POSIX root containing user files (`C:\` holds disk files). |
 | **`A:`–`Z:`** | Drive-letter roots stored as sibling `RootPrefix::Drive(u8)` keys in `MountTable`. | Not symlinks under `\??\`. |
-| **`dos-ring`** | Shared-memory lock-free SPSC/MPSC ring buffer for zero-copy bulk I/O data planes. | Not an IRP or MDL chain. |
+| **`base-ring`** | Shared-memory lock-free SPSC/MPSC ring buffer for zero-copy bulk I/O data planes. | Not an IRP or MDL chain. |
 
 ---
 
@@ -156,60 +156,60 @@ Do **not** confuse MT-DOS concepts with classic Windows NT 5.0 (2000), Unix/POSI
 
 ```text
 doskrnl/                        # Kernel workspace -> outputs doskrnl.exe
-  ex/         (dos-exec)        # Layer 4: composition root, Phase 0/1 boot
-  drv/        (dos-kdrv-loader) # Layer 3: .sys ELF64 loader & 5-step quiesce
+  ex/         (doskrnl-ex)        # Layer 4: composition root, Phase 0/1 boot
+  drv/        (doskrnl-drv) # Layer 3: .sys ELF64 loader & 5-step quiesce
   sv/
-    srv/      (dos-srv-srv)     # Layer 3: \srv\ service channel directory
-    proc/     (dos-srv-proc)    # Layer 3: \proc\ process/thread inspection
-    env/      (dos-srv-env)     # Layer 3: \env\ environment variables
-    vol/      (dos-srv-vol)     # Layer 3: \vol\ mounted drive letter list
-    dev/      (dos-srv-dev)     # Layer 3: \dev\ base (null, zero, cons, kdrv/ctl)
-    pipe/     (dos-srv-pipe)    # Layer 3: \pipe\ full-duplex pipes
-    net/      (dos-srv-net)     # Layer 3: \net\ TCP/IP stack (Option Y: smoltcp)
-  ps/         (dos-ps)          # Layer 2: processes, threads, caps, ns inheritance
-  ns/         (dos-ns)          # Layer 2: MountTable, ProcessIoState, union dirs
-  msg/        (dos-msg)         # Layer 2: tagged T/R routing, fid/tag remap, Flush
-  mm/         (dos-mm-section)  # Layer 2: VADs, reserve/map, COW, BackingPager hook
+    srv/      (doskrnl-sv-srv)     # Layer 3: \srv\ service channel directory
+    proc/     (doskrnl-sv-proc)    # Layer 3: \proc\ process/thread inspection
+    env/      (doskrnl-sv-env)     # Layer 3: \env\ environment variables
+    vol/      (doskrnl-sv-vol)     # Layer 3: \vol\ mounted drive letter list
+    dev/      (doskrnl-sv-dev)     # Layer 3: \dev\ base (null, zero, cons, kdrv/ctl)
+    pipe/     (doskrnl-sv-pipe)    # Layer 3: \pipe\ full-duplex pipes
+    net/      (doskrnl-sv-net)     # Layer 3: \net\ TCP/IP stack (Option Y: smoltcp)
+  ps/         (doskrnl-ps)          # Layer 2: processes, threads, caps, ns inheritance
+  ns/         (doskrnl-ns)          # Layer 2: MountTable, ProcessIoState, union dirs
+  msg/        (doskrnl-msg)         # Layer 2: tagged T/R routing, fid/tag remap, Flush
+  mm/         (doskrnl-mm)  # Layer 2: VADs, reserve/map, COW, BackingPager hook
   ke/
-    vm/       (dos-mm-core)     # Layer 1: PFN DB, page tables, pools, DMA/MMIO
-    ts/       (dos-ke)          # Layer 1: scheduler, IRQL, DPCs, futex wait queues
+    vm/       (doskrnl-ke-vm)     # Layer 1: PFN DB, page tables, pools, DMA/MMIO
+    ts/       (doskrnl-ke-ts)          # Layer 1: scheduler, IRQL, DPCs, futex wait queues
   hal/                          # Layer 0: CPU, Platform & Firmware abstraction
-    core/     (dos-hal)         # Traits & arch-neutral types only
+    core/     (doskrnl-hal-core)         # Traits & arch-neutral types only
     cpu/
-      amd64/  (dos-hal-amd64)
-      aarch64/(dos-hal-aarch64)
+      amd64/  (doskrnl-hal-cpu-amd64)
+      aarch64/(doskrnl-hal-cpu-aarch64)
     fw/
-      acpi/   (dos-hal-acpi)    # Includes MADT ISO parsing for IRQ overrides (22B)
-      dt/     (dos-hal-dt)      # Consumes dos_rtl::fdt (31A)
+      acpi/   (doskrnl-hal-fw-acpi)    # Includes MADT ISO parsing for IRQ overrides (22B)
+      dt/     (doskrnl-hal-fw-dt)      # Consumes base_rtl::fdt (31A)
     plat/
-      pc/     (dos-hal-pc)
-      vm/     (dos-hal-vm)      # COM1 TX/RX early console (22B)
-      rpi/    (dos-hal-rpi)
+      pc/     (doskrnl-hal-plat-pc)
+      vm/     (doskrnl-hal-plat-vm)      # COM1 TX/RX early console (22B)
+      rpi/    (doskrnl-hal-plat-rpi)
 
 base/                           # Shared #![no_std] Layer 0 crates (zero external deps)
-  abi/        (dos-abi)         # DosStatus, syscall IDs, PT_NOTE tags, caps, flags
-  bootabi/    (dos-boot-abi)    # BootInfo, BootMemoryRegion, MTDB bundle structs (30B)
-  proto/      (dos-proto)       # 7-byte LE wire codec, Qid, Stat, ReqCtx, Server trait
-  rtl/        (dos-rtl)         # phdr-only elf64 parser, fdt scanner (31A), lists
-  ring/       (dos-ring)        # isolated minimal-unsafe SPSC/MPSC rings (no deps)
-  kabi/       (dos-kdrv-abi)    # #[repr(C)] HostApi, DriverVtable, KDRV_ABI_VERSION
+  abi/        (base-abi)         # DosStatus, syscall IDs, PT_NOTE tags, caps, flags
+  bootabi/    (base-bootabi)    # BootInfo, BootMemoryRegion, MTDB bundle structs (30B)
+  proto/      (base-proto)       # 7-byte LE wire codec, Qid, Stat, ReqCtx, Server trait
+  rtl/        (base-rtl)         # phdr-only elf64 parser, fdt scanner (31A), lists
+  ring/       (base-ring)        # isolated minimal-unsafe SPSC/MPSC rings (no deps)
+  kabi/       (base-kabi)    # #[repr(C)] HostApi, DriverVtable, KDRV_ABI_VERSION
 
 boot/                           # UEFI bootloaders -> bootx64.efi, bootaa64.efi
-  efi/        (dos-boot-efi)
-  vid/        (dos-boot-vid)
+  efi/        (boot-efi)
+  vid/        (boot-vid)
 
 dosdll/                         # Sole runtime library -> dos.dll
-  dll/        (dos-dll)         # Composition root exporting dos.h C ABI
-  ldr/        (dos-dll-ldr)     # ELF64 dynamic loader (DT_NEEDED, RELRO, TLS, LdrLoad)
-  rt/         (dos-dll-rt)      # Segregated-freelist heap, exit wrapper, init/fini, abort
-  sys/        (dos-dll-sys)     # Per-arch syscall trap stubs
+  dll/        (dosdll-dll)         # Composition root exporting dos.h C ABI
+  ldr/        (dosdll-ldr)     # ELF64 dynamic loader (DT_NEEDED, RELRO, TLS, LdrLoad)
+  rt/         (dosdll-rt)      # Segregated-freelist heap, exit wrapper, init/fini, abort
+  sys/        (dosdll-sys)     # Per-arch syscall trap stubs
 
 sdk/                            # Compiled INTO apps/drivers (never into doskrnl.exe)
-  std/        (dos-std)         # Safe Rust wrapper over dos.dll (M1 runtime)
-  crt/        (dos-crt)         # Optional C runtime shim targeting dos.dll (M3)
-  kdrv/       (dos-kdrv-sdk)    # Safe wrapper over dos-kdrv-abi + export_kdrv!
-  udrv/       (dos-udrv-sdk)    # Ring 3 driver server loop & BAR/IRQ/DMA helpers
-  draw/       (dos-draw)        # Deferred (M3): client lib for \dev\draw, \dev\mouse
+  std/        (sdk-std)         # Safe Rust wrapper over dos.dll (M1 runtime)
+  crt/        (sdk-crt)         # Optional C runtime shim targeting dos.dll (M3)
+  kdrv/       (sdk-kdrv)    # Safe wrapper over base-kabi + export_kdrv!
+  udrv/       (sdk-udrv)    # Ring 3 driver server loop & BAR/IRQ/DMA helpers
+  draw/       (sdk-draw)        # Deferred (M3): client lib for \dev\draw, \dev\mouse
 
 drv/                            # EXCLUDED out-of-tree workspace
   sys/                          # Ring 0 ELF64 sys-*.sys drivers
@@ -231,7 +231,7 @@ drv/                            # EXCLUDED out-of-tree workspace
     hid/{kbd,mou}/
     bus/xhci/
 
-sys/                            # User-space system executables -> *.exe
+usr/                            # User-space system executables -> *.exe
   sm/         (sm.exe)          # M1 -> C:\sys\sm.exe
   cmd/        (cmd.exe)         # M1 -> C:\sys\cmd.exe
   wm/         (wm.exe)          # M3: Plan 9 rio-style window manager
@@ -258,47 +258,47 @@ xtask/                          # Host build/validation CLI (runs with host std)
 
 ### 5.3 System-Wide Acyclic Crate Dependency Matrix
 
-**Rule:** A crate MAY ONLY depend on crates listed in its `Allowed Internal Dependencies` column. **No cross-dependencies** between `dos-srv-*` crates or sibling crates unless explicitly listed.
+**Rule:** A crate MAY ONLY depend on crates listed in its `Allowed Internal Dependencies` column. **No cross-dependencies** between `doskrnl-sv-*` crates or sibling crates unless explicitly listed.
 
 | Layer | Crate | Path | Allowed Internal Dependencies | `unsafe` Policy |
 | :--- | :--- | :--- | :--- | :--- |
-| **0a** | `dos-abi` | `base/abi` | *(none)* | `#![forbid(unsafe_code)]` |
-| **0a** | `dos-boot-abi` | `base/bootabi` | *(none)* | `#![forbid(unsafe_code)]` |
-| **0a** | `dos-ring` | `base/ring` | *(none)* (**33A**) | Minimal audited (`SAFETY.md`) |
-| **0b** | `dos-proto` | `base/proto` | `dos-abi` | `#![forbid(unsafe_code)]` |
-| **0b** | `dos-rtl` | `base/rtl` | `dos-abi` | `#![forbid(unsafe_code)]` |
-| **0b** | `dos-kdrv-abi` | `base/kabi` | `dos-abi` | Minimal audited (raw C ptr types) |
-| **0c** | `dos-hal` | `doskrnl/hal/core` | `dos-abi`, `dos-boot-abi` | Minimal audited (`unsafe fn` traits) |
-| **0d** | `dos-hal-{amd64,aarch64}` | `doskrnl/hal/cpu/*` | `dos-hal`, `dos-boot-abi`, `dos-abi` | Minimal audited (`SAFETY.md`) |
-| **0d** | `dos-hal-{acpi,dt}` | `doskrnl/hal/fw/*` | `dos-hal`, `dos-boot-abi`, `dos-rtl`, `dos-abi` | Minimal audited (`SAFETY.md`) |
-| **0d** | `dos-hal-{pc,vm,rpi}` | `doskrnl/hal/plat/*` | `dos-hal`, `dos-boot-abi`, `dos-abi`, matching `fw/*` | Minimal audited (`SAFETY.md`) |
-| **1a** | `dos-ke` | `doskrnl/ke/ts` | `dos-hal`, `dos-abi`, `dos-rtl` | Minimal audited (`SAFETY.md`) |
-| **1b** | `dos-mm-core` | `doskrnl/ke/vm` | `dos-ke`, `dos-hal`, `dos-boot-abi`, `dos-abi`, `dos-rtl` | Minimal audited (`SAFETY.md`) |
-| **2a** | `dos-mm-section` | `doskrnl/mm` | `dos-mm-core`, `dos-ke`, `dos-hal`, `dos-abi`, `dos-rtl` | Minimal audited (`SAFETY.md`) |
-| **2b** | `dos-msg` | `doskrnl/msg` | `dos-proto`, `dos-ring`, `dos-mm-core`, `dos-ke`, `dos-abi` | `#![forbid(unsafe_code)]` |
-| **2c** | `dos-ns` | `doskrnl/ns` | `dos-msg`, `dos-proto`, `dos-mm-core`, `dos-ke`, `dos-abi` | `#![forbid(unsafe_code)]` |
-| **2d** | `dos-ps` | `doskrnl/ps` | `dos-ns`, `dos-msg`, `dos-mm-section`, `dos-mm-core`, `dos-ke`, `dos-hal`, `dos-abi`, `dos-rtl` | `#![forbid(unsafe_code)]` |
-| **3** | `dos-kdrv-loader` | `doskrnl/drv` | `dos-kdrv-abi`, `dos-mm-section`, `dos-mm-core`, `dos-ke`, `dos-hal`, `dos-msg`, `dos-proto`, `dos-rtl`, `dos-abi` | Minimal audited (`SAFETY.md`) |
-| **3** | `dos-srv-srv` | `doskrnl/sv/srv` | `dos-msg`, `dos-proto`, `dos-ke`, `dos-abi` | `#![forbid(unsafe_code)]` |
-| **3** | `dos-srv-proc` | `doskrnl/sv/proc` | `dos-ps`, `dos-msg`, `dos-proto`, `dos-ke`, `dos-abi` | `#![forbid(unsafe_code)]` |
-| **3** | `dos-srv-env` | `doskrnl/sv/env` | `dos-msg`, `dos-proto`, `dos-ke`, `dos-abi` | `#![forbid(unsafe_code)]` |
-| **3** | `dos-srv-vol` | `doskrnl/sv/vol` | `dos-ns`, `dos-msg`, `dos-proto`, `dos-ke`, `dos-abi` | `#![forbid(unsafe_code)]` |
-| **3** | `dos-srv-dev` | `doskrnl/sv/dev` | `dos-msg`, `dos-proto`, `dos-ke`, `dos-hal`, `dos-abi` | `#![forbid(unsafe_code)]` |
-| **3** | `dos-srv-pipe` | `doskrnl/sv/pipe` | `dos-msg`, `dos-proto`, `dos-ring`, `dos-mm-core`, `dos-ke`, `dos-abi` | `#![forbid(unsafe_code)]` |
-| **3** | `dos-srv-net` | `doskrnl/sv/net` | `dos-msg`, `dos-proto`, `dos-ring`, `dos-mm-core`, `dos-ke`, `dos-abi` (+ **`smoltcp`** Option Y) | `#![forbid(unsafe_code)]` *(deps audited)* |
-| **4** | `dos-exec` | `doskrnl/ex` | All `doskrnl/*` + `base/*` | Minimal audited (entry/init only) |
-| **Boot** | `dos-boot-vid` | `boot/vid` | `dos-boot-abi` | Minimal audited (`SAFETY.md`) |
-| **Boot** | `dos-boot-efi` | `boot/efi` | `dos-boot-vid`, `dos-boot-abi`, `dos-rtl`, `dos-abi` | Minimal audited (`SAFETY.md`) |
-| **DLL** | `dos-dll-sys` | `dosdll/sys` | `dos-abi` | Minimal audited (asm trap stubs) |
-| **DLL** | `dos-dll-rt` | `dosdll/rt` | `dos-dll-sys`, `dos-rtl`, `dos-abi` | Minimal audited (`SAFETY.md`) |
-| **DLL** | `dos-dll-ldr` | `dosdll/ldr` | `dos-dll-sys`, `dos-dll-rt`, `dos-rtl`, `dos-abi` | Minimal audited (`SAFETY.md`) |
-| **DLL** | `dos-dll` | `dosdll/dll` | `dos-dll-ldr`, `dos-dll-rt`, `dos-dll-sys`, `dos-abi` | Minimal audited (C exports) |
-| **SDK** | `dos-std` | `sdk/std` | `dos-abi` (links `dos.dll` at runtime) | Minimal audited (FFI shim only) |
-| **SDK** | `dos-kdrv-sdk` | `sdk/kdrv` | `dos-kdrv-abi`, `dos-proto`, `dos-abi` | Minimal audited (FFI shim only) |
-| **SDK** | `dos-udrv-sdk` | `sdk/udrv` | `dos-std`, `dos-proto`, `dos-ring`, `dos-abi` | Minimal audited (MMIO/DMA shim) |
-| **Out** | `sys-*` (`drv/sys/*`) | Excluded workspace | `dos-kdrv-sdk`, `dos-kdrv-abi`, `dos-proto`, `dos-abi` | Minimal audited (`SAFETY.md`) |
-| **Out** | `udrv-*` (`drv/usr/*`) | Excluded workspace | `dos-udrv-sdk`, `dos-std`, `dos-proto`, `dos-ring`, `dos-abi` | Minimal audited (`SAFETY.md`) |
-| **User** | `sm.exe`, `cmd.exe`, `util-*` | `sys/*` | `dos-std`, `dos-abi` (+ `dos-proto` if needed) | `#![forbid(unsafe_code)]` |
+| **0a** | `base-abi` | `base/abi` | *(none)* | `#![forbid(unsafe_code)]` |
+| **0a** | `base-bootabi` | `base/bootabi` | *(none)* | `#![forbid(unsafe_code)]` |
+| **0a** | `base-ring` | `base/ring` | *(none)* (**33A**) | Minimal audited (`SAFETY.md`) |
+| **0b** | `base-proto` | `base/proto` | `base-abi` | `#![forbid(unsafe_code)]` |
+| **0b** | `base-rtl` | `base/rtl` | `base-abi` | `#![forbid(unsafe_code)]` |
+| **0b** | `base-kabi` | `base/kabi` | `base-abi` | Minimal audited (raw C ptr types) |
+| **0c** | `doskrnl-hal-core` | `doskrnl/hal/core` | `base-abi`, `base-bootabi` | Minimal audited (`unsafe fn` traits) |
+| **0d** | `doskrnl-hal-cpu-{amd64,aarch64}` | `doskrnl/hal/cpu/*` | `doskrnl-hal-core`, `base-bootabi`, `base-abi` | Minimal audited (`SAFETY.md`) |
+| **0d** | `doskrnl-hal-fw-{acpi,dt}` | `doskrnl/hal/fw/*` | `doskrnl-hal-core`, `base-bootabi`, `base-rtl`, `base-abi` | Minimal audited (`SAFETY.md`) |
+| **0d** | `doskrnl-hal-plat-{pc,vm,rpi}` | `doskrnl/hal/plat/*` | `doskrnl-hal-core`, `base-bootabi`, `base-abi`, matching `fw/*` | Minimal audited (`SAFETY.md`) |
+| **1a** | `doskrnl-ke-ts` | `doskrnl/ke/ts` | `doskrnl-hal-core`, `base-abi`, `base-rtl` | Minimal audited (`SAFETY.md`) |
+| **1b** | `doskrnl-ke-vm` | `doskrnl/ke/vm` | `doskrnl-ke-ts`, `doskrnl-hal-core`, `base-bootabi`, `base-abi`, `base-rtl` | Minimal audited (`SAFETY.md`) |
+| **2a** | `doskrnl-mm` | `doskrnl/mm` | `doskrnl-ke-vm`, `doskrnl-ke-ts`, `doskrnl-hal-core`, `base-abi`, `base-rtl` | Minimal audited (`SAFETY.md`) |
+| **2b** | `doskrnl-msg` | `doskrnl/msg` | `base-proto`, `base-ring`, `doskrnl-ke-vm`, `doskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
+| **2c** | `doskrnl-ns` | `doskrnl/ns` | `doskrnl-msg`, `base-proto`, `doskrnl-ke-vm`, `doskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
+| **2d** | `doskrnl-ps` | `doskrnl/ps` | `doskrnl-ns`, `doskrnl-msg`, `doskrnl-mm`, `doskrnl-ke-vm`, `doskrnl-ke-ts`, `doskrnl-hal-core`, `base-abi`, `base-rtl` | `#![forbid(unsafe_code)]` |
+| **3** | `doskrnl-drv` | `doskrnl/drv` | `base-kabi`, `doskrnl-mm`, `doskrnl-ke-vm`, `doskrnl-ke-ts`, `doskrnl-hal-core`, `doskrnl-msg`, `base-proto`, `base-rtl`, `base-abi` | Minimal audited (`SAFETY.md`) |
+| **3** | `doskrnl-sv-srv` | `doskrnl/sv/srv` | `doskrnl-msg`, `base-proto`, `doskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
+| **3** | `doskrnl-sv-proc` | `doskrnl/sv/proc` | `doskrnl-ps`, `doskrnl-msg`, `base-proto`, `doskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
+| **3** | `doskrnl-sv-env` | `doskrnl/sv/env` | `doskrnl-msg`, `base-proto`, `doskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
+| **3** | `doskrnl-sv-vol` | `doskrnl/sv/vol` | `doskrnl-ns`, `doskrnl-msg`, `base-proto`, `doskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
+| **3** | `doskrnl-sv-dev` | `doskrnl/sv/dev` | `doskrnl-msg`, `base-proto`, `doskrnl-ke-ts`, `doskrnl-hal-core`, `base-abi` | `#![forbid(unsafe_code)]` |
+| **3** | `doskrnl-sv-pipe` | `doskrnl/sv/pipe` | `doskrnl-msg`, `base-proto`, `base-ring`, `doskrnl-ke-vm`, `doskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
+| **3** | `doskrnl-sv-net` | `doskrnl/sv/net` | `doskrnl-msg`, `base-proto`, `base-ring`, `doskrnl-ke-vm`, `doskrnl-ke-ts`, `base-abi` (+ **`smoltcp`** Option Y) | `#![forbid(unsafe_code)]` *(deps audited)* |
+| **4** | `doskrnl-ex` | `doskrnl/ex` | All `doskrnl/*` + `base/*` | Minimal audited (entry/init only) |
+| **Boot** | `boot-vid` | `boot/vid` | `base-bootabi` | Minimal audited (`SAFETY.md`) |
+| **Boot** | `boot-efi` | `boot/efi` | `boot-vid`, `base-bootabi`, `base-rtl`, `base-abi` | Minimal audited (`SAFETY.md`) |
+| **DLL** | `dosdll-sys` | `dosdll/sys` | `base-abi` | Minimal audited (asm trap stubs) |
+| **DLL** | `dosdll-rt` | `dosdll/rt` | `dosdll-sys`, `base-rtl`, `base-abi` | Minimal audited (`SAFETY.md`) |
+| **DLL** | `dosdll-ldr` | `dosdll/ldr` | `dosdll-sys`, `dosdll-rt`, `base-rtl`, `base-abi` | Minimal audited (`SAFETY.md`) |
+| **DLL** | `dosdll-dll` | `dosdll/dll` | `dosdll-ldr`, `dosdll-rt`, `dosdll-sys`, `base-abi` | Minimal audited (C exports) |
+| **SDK** | `sdk-std` | `sdk/std` | `base-abi` (links `dos.dll` at runtime) | Minimal audited (FFI shim only) |
+| **SDK** | `sdk-kdrv` | `sdk/kdrv` | `base-kabi`, `base-proto`, `base-abi` | Minimal audited (FFI shim only) |
+| **SDK** | `sdk-udrv` | `sdk/udrv` | `sdk-std`, `base-proto`, `base-ring`, `base-abi` | Minimal audited (MMIO/DMA shim) |
+| **Out** | `sys-*` (`drv/sys/*`) | Excluded workspace | `sdk-kdrv`, `base-kabi`, `base-proto`, `base-abi` | Minimal audited (`SAFETY.md`) |
+| **Out** | `udrv-*` (`drv/usr/*`) | Excluded workspace | `sdk-udrv`, `sdk-std`, `base-proto`, `base-ring`, `base-abi` | Minimal audited (`SAFETY.md`) |
+| **User** | `sm.exe`, `cmd.exe`, `util-*` | `usr/*` | `sdk-std`, `base-abi` (+ `base-proto` if needed) | `#![forbid(unsafe_code)]` |
 
 *For kernel-internal cycle-breaking trait hooks wired in `doskrnl/ex`, see `doskrnl-design.md`.*
 
@@ -313,7 +313,7 @@ xtask/                          # Host build/validation CLI (runs with host std)
   #![no_std]
   #![forbid(unsafe_code)]
   ```
-* **Authorized `unsafe` crates** (`dos-ring`, `dos-hal*`, `dos-ke`, `dos-mm-*`, `dos-kdrv-loader`, `dos-exec`, `boot/*`, `dosdll/*`, `sdk/*`, `drv/*`):
+* **Authorized `unsafe` crates** (`base-ring`, `doskrnl-hal-core*`, `doskrnl-ke-ts`, `doskrnl-ke-vm`, `doskrnl-mm`, `doskrnl-drv`, `doskrnl-ex`, `boot/*`, `dosdll/*`, `sdk/*`, `drv/*`):
   ```rust
   #![no_std]
   #![deny(unsafe_op_in_unsafe_fn)]
@@ -332,8 +332,8 @@ Every crate containing `unsafe` **MUST** provide:
 
 | Scope | `unsafe` Permitted? | Required Safety Mechanism |
 | :--- | :--- | :--- |
-| `base/{abi,bootabi,proto,rtl}`, `doskrnl/{msg,ns,ps}`, `doskrnl/sv/*` (incl. `pipe`, `net`), `sys/*` | **NO** (`forbid`) | Safe bounds-checked Rust only. Third-party `smoltcp` + transitives (Option Y) audited explicitly via `cargo xtask check-safety` (**24A**). |
-| `base/ring` (`dos-ring`) | Yes (isolated) | Atomic `Acquire`/`Release` ordering, single-snapshot head/tail index reads before masking, power-of-two size checks, `SAFETY.md`. |
+| `base/{abi,bootabi,proto,rtl}`, `doskrnl/{msg,ns,ps}`, `doskrnl/sv/*` (incl. `pipe`, `net`), `usr/*` | **NO** (`forbid`) | Safe bounds-checked Rust only. Third-party `smoltcp` + transitives (Option Y) audited explicitly via `cargo xtask check-safety` (**24A**). |
+| `base/ring` (`base-ring`) | Yes (isolated) | Atomic `Acquire`/`Release` ordering, single-snapshot head/tail index reads before masking, power-of-two size checks, `SAFETY.md`. |
 | `doskrnl/hal/*` | Yes (isolated) | Typed `PhysAddr`/`VirtAddr`, `Irql` LIFO restore, nested `with_user_access` (SMAP/PAN + lower-half VA bounds + fault-fixup table), `SAFETY.md`. |
 | `doskrnl/ke/{ts,vm}`, `doskrnl/mm` | Yes (isolated) | IRQL-gated pool allocators, global lock-rank assertions (**5A**), PFN refcounts, bounce buffers for async I/O (**17A**), `SAFETY.md`. |
 | `doskrnl/drv`, `base/kabi`, `sdk/kdrv` | Yes (isolated) | `#[repr(C)]` boundary, `DriverId` resource tracker, scoped port I/O allowlist (**22B**), 5-step quiesce before unmap, `SAFETY.md`. |
@@ -352,7 +352,7 @@ All binaries are **little-endian ELF64 `ET_DYN`** (`EI_CLASS = ELFCLASS64 (2)`, 
 | Property | `doskrnl.exe` (Kernel) | `*.exe` (Apps & Ring 3 Drv) | `*.dll` (Shared Libs, `dos.dll`) | `sys-*.sys` (Ring 0 Drv) |
 | :--- | :--- | :--- | :--- | :--- |
 | **Privilege** | Ring 0 / EL1 | Ring 3 / EL0 | Ring 3 / EL0 | Ring 0 / EL1 |
-| **Loader** | `boot/efi` | `dos-mm-section` + `dos-dll-ldr` | `dos-dll-ldr` (`Ldr*`) | `dos-kdrv-loader` |
+| **Loader** | `boot/efi` | `doskrnl-mm` + `dosdll-ldr` | `dosdll-ldr` (`Ldr*`) | `doskrnl-drv` |
 | **Entry** | `e_entry` (rel to link base `0`) | `e_entry` (called by `LdrInitializeThunk`) | Optional `DT_INIT_ARRAY`/`DT_FINI_ARRAY` | `entry_offset` inside `PT_NOTE` (`mt_driver_entry`) |
 | **`DT_NEEDED`** | **FORBIDDEN** (zero) | Allowed (e.g., `dos.dll`) | Allowed (`dos.dll` has **none**) | **FORBIDDEN** (zero) |
 | **`DT_SONAME`** | None | None | Exact DOS name (`dos.dll`, **no `lib*.so`**) | None |
@@ -362,7 +362,7 @@ All binaries are **little-endian ELF64 `ET_DYN`** (`EI_CLASS = ELFCLASS64 (2)`, 
 | **`PT_GNU_RELRO`** | N/A | Required (`-z now -z relro`) | Required (`-z now -z relro`) | N/A |
 | **`PT_NOTE` kind** | **`MT_KIND_KRNL = 4`** (**25A**) | `MT_KIND_EXE = 1` | `MT_KIND_DLL = 2` | `MT_KIND_SYS = 3` |
 
-`PT_INTERP` is unused (`dos-mm-section` always maps the kernel-cached `dos.dll` section into every new process).
+`PT_INTERP` is unused (`doskrnl-mm` always maps the kernel-cached `dos.dll` section into every new process).
 
 ### 7.2 `PT_NOTE` Metadata Format (Vendor `"MT-DOS"`)
 
@@ -383,9 +383,9 @@ Defined `n_type` tags (`base/abi`):
   * offset `16`: `name_len: u16` + UTF-8 driver name bytes (no NUL).
 * **`0x4D54_0004` (`MT_KIND_KRNL`, 25A):** `boot_abi_version: u32` (`1`), `flags: u32` (reserved `0` in M1).
 
-### 7.3 `dos_rtl::elf64` Phdr-Only Validation Checklist
+### 7.3 `base_rtl::elf64` Phdr-Only Validation Checklist
 
-`dos_rtl::elf64` (`#![no_std]`, `#![forbid(unsafe_code)]`) parses **program headers (`phdr`) only** and **MUST ignore section headers (`shdr`)** so stripped binaries load identically. Before returning a parsed image descriptor, it **MUST** verify:
+`base_rtl::elf64` (`#![no_std]`, `#![forbid(unsafe_code)]`) parses **program headers (`phdr`) only** and **MUST ignore section headers (`shdr`)** so stripped binaries load identically. Before returning a parsed image descriptor, it **MUST** verify:
 
 1. `bytes.len() >= 64` and magic `== [0x7f, b'E', b'L', b'F']`.
 2. `EI_CLASS == 2` (64-bit), `EI_DATA == 1` (little-endian), `EI_VERSION == 1`, `e_type == 3` (`ET_DYN`).
@@ -412,14 +412,14 @@ Defined `n_type` tags (`base/abi`):
 
 ---
 
-## 8. Protocol Specification: `dos-proto` (`base/proto`)
+## 8. Protocol Specification: `base-proto` (`base/proto`)
 
 ### 8.1 Constants & Wire Framing (1A)
 
 * **Byte order:** Little-endian everywhere.
 * **Header (7 bytes):** `size: u32` (total bytes including the 7-byte header) | `msg_type: u8` | `tag: u16`.
 * **Constants:** `PROTO_VERSION = "MTDOS-1.0"`, `HEADER_LEN = 7`, `DEFAULT_MSIZE = 65_536`, `MAX_MSIZE = 1_048_576` (1 MiB), `NO_TAG = 0xFFFF`, `NO_FID = 0xFFFF_FFFF`.
-* **Negotiation & chunking:** `dos-msg` automatically executes `Tversion`/`Rversion` on channel attach. Callers MUST chunk reads/writes exceeding the negotiated `iounit` (where `iounit == 0` means `msize - 23`).
+* **Negotiation & chunking:** `doskrnl-msg` automatically executes `Tversion`/`Rversion` on channel attach. Callers MUST chunk reads/writes exceeding the negotiated `iounit` (where `iounit == 0` means `msize - 23`).
 * **`[str]` encoding:** `len: u16` followed by `len` UTF-8 bytes; **MUST NOT** contain NUL bytes (`0x00`).
 * **`[bytes]` encoding:** `len: u16` followed by `len` raw bytes.
 * **`[bytes4]` encoding:** `len: u32` followed by `len` raw bytes.
@@ -445,9 +445,9 @@ Even IDs are client-to-server `T`-requests; odd IDs are server-to-client `R`-rep
 | `Tattach` / `Rattach` | 104 / 105 | `fid[4] attach_args[bytes]` -> `qid[13]` | Binds root of server tree to `fid`. |
 | `Rerror` | 107 | `status[4] (DosStatus) diag[str]` | Error reply for any `T`-request using the same `tag`. |
 | `Tflush` / `Rflush` | 108 / 109 | `old_tag[2]` -> `()` | Requests abort of in-flight `old_tag`. **`old_tag` MUST settle (normal reply or `Rerror(DOS_ERR_CANCELLED)`) before `Rflush` is sent** (**20A**). |
-| `Twalk` / `Rwalk` | 110 / 111 | `fid[4] new_fid[4] nwname[2] wname[str]*` -> `nwqid[2] wqid[13]*` | Pre-split by `dos-ns` (zero `\`, `/`, `.`, `..`). `nwname == 0` clones `fid` into `new_fid`. If `nwname > 0 && nwqid == 0`, return `Rerror(DOS_ERR_NOT_FOUND)`. On partial walk (`0 < nwqid < nwname`), `new_fid` remains unbound. |
+| `Twalk` / `Rwalk` | 110 / 111 | `fid[4] new_fid[4] nwname[2] wname[str]*` -> `nwqid[2] wqid[13]*` | Pre-split by `doskrnl-ns` (zero `\`, `/`, `.`, `..`). `nwname == 0` clones `fid` into `new_fid`. If `nwname > 0 && nwqid == 0`, return `Rerror(DOS_ERR_NOT_FOUND)`. On partial walk (`0 < nwqid < nwname`), `new_fid` remains unbound. |
 | `Topen` / `Ropen` | 112 / 113 | `fid[4] mode[1]` -> `qid[13] iounit[4]` | `mode`: `0=R, 1=W, 2=RW, 0x10=TRUNC, 0x20=APPEND`. `iounit == 0` means `msize - 23`. |
-| `Tcreate` / `Rcreate` | 114 / 115 | `fid[4] name[str] mode[1] kind[1]` -> `qid[13] iounit[4]` | Creates child under dir `fid` and mutates `fid` to the new entry (9P2000). `dos-ns` clones `dir_fid` first so `DosCreate` preserves caller's `dir_fid` (**19A**). Allowed `kind`: `QID_FILE`, `QID_DIR` (reject unsupported bits). |
+| `Tcreate` / `Rcreate` | 114 / 115 | `fid[4] name[str] mode[1] kind[1]` -> `qid[13] iounit[4]` | Creates child under dir `fid` and mutates `fid` to the new entry (9P2000). `doskrnl-ns` clones `dir_fid` first so `DosCreate` preserves caller's `dir_fid` (**19A**). Allowed `kind`: `QID_FILE`, `QID_DIR` (reject unsupported bits). |
 | `Tread` / `Rread` | 116 / 117 | `fid[4] offset[8] count[4]` -> `data[bytes4]` | `data.len() == 0` signals EOF. Directory reads return packed length-prefixed `Stat` records. |
 | `Twrite` / `Rwrite` | 118 / 119 | `fid[4] offset[8] data[bytes4]` -> `count[4]` | If `fid` was opened with `APPEND` (`0x20`), server ignores `offset` and appends atomically at EOF. Returns bytes written. |
 | `Tclunk` / `Rclunk` | 120 / 121 | `fid[4]` -> `()` | Releases `fid` on server. Always valid once `fid` exists. |
@@ -455,11 +455,11 @@ Even IDs are client-to-server `T`-requests; odd IDs are server-to-client `R`-rep
 | `Tstat` / `Rstat` | 124 / 125 | `fid[4]` -> `stat[Stat]` | Returns length-prefixed `Stat`. |
 | `Twstat` / `Rwstat` | 126 / 127 | `fid[4] stat[Stat]` -> `()` | Updates mutable metadata (rename/truncate/mtime); unset fields use sentinels above. |
 | `Tshutdown` / `Rshutdown` | 128 / 129 | `fid[4] how[1]` -> `()` | Half-close: `1 = Read`, `2 = Write`, `3 = Both`. Used by `\pipe\` and `\net\tcp\`. |
-| `Tring` / `Rring` | 130 / 131 | `fid[4] tx_bytes[4] rx_bytes[4]` -> `section_id[8] flags[4]` | Requests shared `dos-ring` section for high-throughput bulk I/O. Mapped via `DosMapRing` (**14A**). |
+| `Tring` / `Rring` | 130 / 131 | `fid[4] tx_bytes[4] rx_bytes[4]` -> `section_id[8] flags[4]` | Requests shared `base-ring` section for high-throughput bulk I/O. Mapped via `DosMapRing` (**14A**). |
 
 ### 8.3 Unified `Server` Trait (`base/proto`, Decision 20A)
 
-`dos-msg` remaps per-process `(client, fid)` into channel-unique `server_fid: u32` and `(client, tag)` into channel-unique `server_tag: u16` (up to 65,534 concurrent in-flight requests per channel). Every method receives `ReqCtx { client, tag }` so servers such as `\env\` and `\vol\` know caller identity without out-of-band state:
+`doskrnl-msg` remaps per-process `(client, fid)` into channel-unique `server_fid: u32` and `(client, tag)` into channel-unique `server_tag: u16` (up to 65,534 concurrent in-flight requests per channel). Every method receives `ReqCtx { client, tag }` so servers such as `\env\` and `\vol\` know caller identity without out-of-band state:
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -557,7 +557,7 @@ typedef struct DosStr    { const char* ptr; size_t len; } DosStr;
 typedef struct DosBuf    { const uint8_t* ptr; size_t len; } DosBuf;
 typedef struct DosMutBuf { uint8_t* ptr; size_t len; } DosMutBuf;
 
-/* 16 bytes aligned in memory; packed 13 bytes on dos-proto wire. */
+/* 16 bytes aligned in memory; packed 13 bytes on base-proto wire. */
 typedef struct DosQid {
     uint8_t  kind;
     uint8_t  _pad[3];
@@ -682,19 +682,19 @@ _Noreturn void DosAbort(DosStatus code, DosStr reason);
 #endif
 ```
 
-*Note:* `DosExitProcess` is a `dos-dll-rt` wrapper running `DT_FINI_ARRAY` in reverse order before issuing the raw kernel exit trap (**28A**). `DosQueryTime` accepts `NULL` for either out-pointer. `DosStat` / `DosGetCwd` return `DOS_ERR_BUFFER_TOO_SMALL` and write the required byte length to `*out_len` when `out` is too small.
+*Note:* `DosExitProcess` is a `dosdll-rt` wrapper running `DT_FINI_ARRAY` in reverse order before issuing the raw kernel exit trap (**28A**). `DosQueryTime` accepts `NULL` for either out-pointer. `DosStat` / `DosGetCwd` return `DOS_ERR_BUFFER_TOO_SMALL` and write the required byte length to `*out_len` when `out` is too small.
 
 ### 10.2 `LdrInitializeThunk` Startup Sequence (`dosdll/ldr`)
 
-See `dosdll-design.md` §4.3 for full bootstrap invariants (no GOT/static-pointer accesses or `PT_TLS` inside `dos-dll-*` before Step 2; pre-seed `dos.dll` in module registry before Step 3; `\lib\`-only search per **27A**).
+See `dosdll-design.md` §4.3 for full bootstrap invariants (no GOT/static-pointer accesses or `PT_TLS` inside `dosdll-*` before Step 2; pre-seed `dos.dll` in module registry before Step 3; `\lib\`-only search per **27A**).
 
 ---
 
-## 11. User-Space Architecture (`sys/*`)
+## 11. User-Space Architecture (`usr/*`)
 
 ### 11.1 `sm.exe`, `C:\cfg\drivers.toml` & `C:\cfg\mounts` (3A / 22B / 33A)
 
-`sm.exe` (`C:\sys\sm.exe`, `#![no_std]` + `dos-std`, `#![forbid(unsafe_code)]`) is the first Ring 3 process and sole configuration parser (TOML is parsed strictly in Ring 3):
+`sm.exe` (`C:\sys\sm.exe`, `#![no_std]` + `sdk-std`, `#![forbid(unsafe_code)]`) is the first Ring 3 process and sole configuration parser (TOML is parsed strictly in Ring 3):
 
 ```toml
 [driver.virtio_blk]
@@ -740,8 +740,8 @@ After kernel Phase 1 hands off to `C:\sys\sm.exe`:
 5. Mounts secondary volumes (`D:\`, `E:\`) from `C:\cfg\mounts` and restarts crashed Ring 3 servers.
 6. Launches `C:\sys\cmd.exe` and waits via `DosWaitProcess`.
 
-### 11.2 `cmd.exe` & M1 Utilities (`sys/cmd`)
+### 11.2 `cmd.exe` & M1 Utilities (`usr/cmd`)
 
-* Built with `#![no_std]` + `dos-std` linking `dos.dll` only (**8A**).
+* Built with `#![no_std]` + `sdk-std` linking `dos.dll` only (**8A**).
 * Required M1 commands: `dir` (directory listing on `C:\` and `\proc\`/`\vol\`/`\srv\`), `type` (read file to stdout), `cd` (updates `cwd` / per-drive dir via `DosSetCwd`/`DosGetCwd`), `echo`, `exit`, and pipeline operator `a.exe | b.exe` implemented via `DosPipe` + `DosCreateProcess` + `DosWaitProcess`.
 * Interactive input reads `\dev\cons`, receiving seamlessly from both `COM1` serial RX and `sys-ps2kbd.sys` (`\srv\kbd0`) per **22B**.

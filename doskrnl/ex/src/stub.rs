@@ -5,11 +5,11 @@
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use dos_abi::DOS_ERR_ACCESS;
-use dos_boot_abi::{BOOT_ABI_VERSION, BootInfo, BootMemoryKind, BootMemoryRegion, KERNEL_VIRT_BASE, MMIO_BASE};
-use dos_hal::{EarlyConsole, PhysAddr, VirtAddr};
-use dos_hal_amd64::{self as hal, CPU, TrapFrame, paging};
-use dos_hal_vm::{Console, Uart16550};
+use base_abi::DOS_ERR_ACCESS;
+use base_bootabi::{BOOT_ABI_VERSION, BootInfo, BootMemoryKind, BootMemoryRegion, KERNEL_VIRT_BASE, MMIO_BASE};
+use doskrnl_hal_core::{EarlyConsole, PhysAddr, VirtAddr};
+use doskrnl_hal_cpu_amd64::{self as hal, CPU, TrapFrame, paging};
+use doskrnl_hal_plat_vm::{Console, Uart16550};
 
 struct Out<'a>(&'a dyn EarlyConsole);
 
@@ -98,7 +98,7 @@ pub fn run(info: &'static BootInfo) {
 
     // SAFETY: the bootloader maps all firmware RAM, which holds the ACPI
     // tables, in the HHDM.
-    match unsafe { dos_hal_acpi::find_madt_hhdm(info.acpi_rsdp_phys, info.hhdm_offset) } {
+    match unsafe { doskrnl_hal_fw_acpi::find_madt_hhdm(info.acpi_rsdp_phys, info.hhdm_offset) } {
         Ok(m) => {
             let r = m.isa_irq_route(1).unwrap();
             let _ = writeln!(o, "acpi: {} ioapic, isa irq1 -> gsi {}", m.nioapic, r.gsi);

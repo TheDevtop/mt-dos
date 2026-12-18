@@ -8,8 +8,8 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![deny(clippy::missing_safety_doc)]
 
-use dos_boot_abi::{BootInfo, EarlyUartKind, MMIO_BASE};
-use dos_hal::{EarlyConsole, HalCpuCore};
+use base_bootabi::{BootInfo, EarlyUartKind, MMIO_BASE};
+use doskrnl_hal_core::{EarlyConsole, HalCpuCore};
 
 /// 16550 on x86 I/O ports (COM1 = 0x3F8).
 pub struct Uart16550 {

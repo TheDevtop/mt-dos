@@ -12,8 +12,8 @@
 #[cfg(target_arch = "x86_64")]
 mod stub;
 
-use dos_abi::MT_KIND_KRNL;
-use dos_boot_abi::{BOOT_ABI_VERSION, BootInfo};
+use base_abi::MT_KIND_KRNL;
+use base_bootabi::{BOOT_ABI_VERSION, BootInfo};
 
 #[repr(C, align(4))]
 struct MtNote {
@@ -40,9 +40,9 @@ extern "C" fn _start(info: &'static BootInfo) -> ! {
 fn halt() -> ! {
     loop {
         #[cfg(target_arch = "x86_64")]
-        dos_hal::HalCpuCore::halt(&dos_hal_amd64::CPU);
+        doskrnl_hal_core::HalCpuCore::halt(&doskrnl_hal_cpu_amd64::CPU);
         #[cfg(target_arch = "aarch64")]
-        dos_hal_aarch64::halt();
+        doskrnl_hal_cpu_aarch64::halt();
     }
 }
 

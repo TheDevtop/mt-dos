@@ -2,8 +2,8 @@
 
 | Field | Value |
 | :--- | :--- |
-| **Runtime Binary** | `dos.dll` (built from `dosdll/dll`, crate `dos-dll`) |
-| **Source Crates** | `dos-dll-sys` · `dos-dll-rt` · `dos-dll-ldr` · `dos-dll` |
+| **Runtime Binary** | `dos.dll` (built from `dosdll/dll`, crate `dosdll-dll`) |
+| **Source Crates** | `dosdll-sys` · `dosdll-rt` · `dosdll-ldr` · `dosdll-dll` |
 | **Binary Format & Privilege** | ELF64 `ET_DYN` (`.dll` extension, `MT_KIND_DLL`), Ring 3 (`amd64`) / EL0 (`aarch64`) |
 | **Language & Safety** | Rust `#![no_std]`, zero external crates, minimal audited `unsafe` (`SAFETY.md`) |
 | **ABI Version** | `DOS_API_VERSION = 1` (`dos.h`, `extern "C"` ABI) |
@@ -12,7 +12,7 @@
 | **Document Version** | 1.1 (Reconciled with Decisions `13A`–`33A` / `22B`) |
 
 **Companion Documents:**
-* **Overall philosophy, constraints, DAG, ELF64 & `dos-proto`:** `mtdos-design.md`
+* **Overall philosophy, constraints, DAG, ELF64 & `base-proto`:** `mtdos-design.md`
 * **UEFI bootloader, `BootInfo` & RAM boot bundle:** `boot-design.md`
 * **Kernel internals, HAL, subsystems, drivers & boot sequence:** `doskrnl-design.md`
 * **Ordered slices, verification gates & Milestones 1–3:** `roadmap.md`
@@ -25,11 +25,11 @@
 
 Core design principles:
 
-1. **One Runtime Library (Decision 8A & Rule 10):** Regular `main()` programs, `dos-std`, optional C runtimes (`sdk/crt`), and the future Rust `library/std` PAL (`pal::mtdos`) MUST link **only `dos.dll`**. MT-DOS explicitly rejects multi-DLL runtime webs (`kernel32.dll`, `msvcrt.dll`, `ntdll.dll`).
-2. **Kernel-Cached, Always-Mapped Entry:** `dos-mm-section` caches a read-only/RX section of `C:\lib\dos.dll` during Phase 1 boot and maps it copy-on-write into every new process. `PT_INTERP` is unused; `dos-ps` starts thread 0 of every process directly at `dos.dll!LdrInitializeThunk`—not at the executable's `e_entry`.
-3. **Strict Isolation of Trap Stubs:** `dos-dll-sys` is the **only** user-mode component allowed to contain architecture-specific syscall trap assembly (`amd64` / `aarch64`). Applications and SDKs never emit raw trap instructions or depend on kernel trap numbering directly.
-4. **Eager, Hardened Dynamic Loading:** `dos-dll-ldr` parses ELF64 **program headers (`phdr`) only** (ignoring `shdr`), reserves contiguous virtual spans via `DosReserveRange` (**13A**), resolves all `DT_NEEDED` dependencies exclusively from `\lib\` (**27A**) eagerly (`DF_BIND_NOW`, no lazy PLT stubs), applies `PT_GNU_RELRO`, and enforces strict $\text{W} \oplus \text{X}$ before any executable constructor or `e_entry` runs.
-5. **Minimal, Safe C ABI Surface:** `dos.dll` exposes flat `extern "C"` functions returning `DosStatus` (`u32`, `0 = DOS_OK`) and handles raw buffer/pointer validation with checked arithmetic. Higher-level ergonomics (RAII `DosFid`, Rust slices, `Result`) live above `dos.dll` in `sdk/std` (`dos-std`).
+1. **One Runtime Library (Decision 8A & Rule 10):** Regular `main()` programs, `sdk-std`, optional C runtimes (`sdk/crt`), and the future Rust `library/std` PAL (`pal::mtdos`) MUST link **only `dos.dll`**. MT-DOS explicitly rejects multi-DLL runtime webs (`kernel32.dll`, `msvcrt.dll`, `ntdll.dll`).
+2. **Kernel-Cached, Always-Mapped Entry:** `doskrnl-mm` caches a read-only/RX section of `C:\lib\dos.dll` during Phase 1 boot and maps it copy-on-write into every new process. `PT_INTERP` is unused; `doskrnl-ps` starts thread 0 of every process directly at `dos.dll!LdrInitializeThunk`—not at the executable's `e_entry`.
+3. **Strict Isolation of Trap Stubs:** `dosdll-sys` is the **only** user-mode component allowed to contain architecture-specific syscall trap assembly (`amd64` / `aarch64`). Applications and SDKs never emit raw trap instructions or depend on kernel trap numbering directly.
+4. **Eager, Hardened Dynamic Loading:** `dosdll-ldr` parses ELF64 **program headers (`phdr`) only** (ignoring `shdr`), reserves contiguous virtual spans via `DosReserveRange` (**13A**), resolves all `DT_NEEDED` dependencies exclusively from `\lib\` (**27A**) eagerly (`DF_BIND_NOW`, no lazy PLT stubs), applies `PT_GNU_RELRO`, and enforces strict $\text{W} \oplus \text{X}$ before any executable constructor or `e_entry` runs.
+5. **Minimal, Safe C ABI Surface:** `dos.dll` exposes flat `extern "C"` functions returning `DosStatus` (`u32`, `0 = DOS_OK`) and handles raw buffer/pointer validation with checked arithmetic. Higher-level ergonomics (RAII `DosFid`, Rust slices, `Result`) live above `dos.dll` in `sdk/std` (`sdk-std`).
 
 ### 1.1 Out of Scope for `dos.dll`
 
@@ -40,7 +40,7 @@ Core design principles:
 * Circular `DT_NEEDED` dependency resolution (rejected with `DOS_ERR_BAD_FORMAT` per **26B**).
 * Side-by-side exe-directory DLL fallback or dynamic TLS (`DTV`, `__tls_get_addr`, `R_AARCH64_TLSDESC`) in runtime `LdrLoad` DLLs in M1 (**27A**).
 * Multi-user identity/security token APIs, Registry APIs, COM/RPC, or GUI/windowing APIs (`sdk/draw` in M3).
-* Owning full language standard libraries (`dos-std`, `sdk/crt`, and `pal::mtdos` live outside `dosdll/`).
+* Owning full language standard libraries (`sdk-std`, `sdk/crt`, and `pal::mtdos` live outside `dosdll/`).
 
 ---
 
@@ -52,17 +52,17 @@ All global rules from `mtdos-design.md` apply, plus these `dosdll/`-specific rul
 
 | Layer | Crate | Path | Allowed Internal Dependencies | External Deps | `unsafe` Policy |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **DLL** | `dos-dll-sys` | `dosdll/sys` | `dos-abi` | Zero | Minimal audited (asm trap stubs, `SAFETY.md`) |
-| **DLL** | `dos-dll-rt` | `dosdll/rt` | `dos-dll-sys`, `dos-rtl`, `dos-abi` | Zero | Minimal audited (`SAFETY.md`) |
-| **DLL** | `dos-dll-ldr` | `dosdll/ldr` | `dos-dll-sys`, `dos-dll-rt`, `dos-rtl`, `dos-abi` | Zero | Minimal audited (`SAFETY.md`) |
-| **DLL** | `dos-dll` | `dosdll/dll` | `dos-dll-ldr`, `dos-dll-rt`, `dos-dll-sys`, `dos-abi` | Zero | Minimal audited (C exports, `SAFETY.md`) |
+| **DLL** | `dosdll-sys` | `dosdll/sys` | `base-abi` | Zero | Minimal audited (asm trap stubs, `SAFETY.md`) |
+| **DLL** | `dosdll-rt` | `dosdll/rt` | `dosdll-sys`, `base-rtl`, `base-abi` | Zero | Minimal audited (`SAFETY.md`) |
+| **DLL** | `dosdll-ldr` | `dosdll/ldr` | `dosdll-sys`, `dosdll-rt`, `base-rtl`, `base-abi` | Zero | Minimal audited (`SAFETY.md`) |
+| **DLL** | `dosdll-dll` | `dosdll/dll` | `dosdll-ldr`, `dosdll-rt`, `dosdll-sys`, `base-abi` | Zero | Minimal audited (C exports, `SAFETY.md`) |
 
 *Rules:*
-* **MUST** maintain strict upward layering: `dos-abi` -> `dos-dll-sys` -> `dos-dll-rt` -> `dos-dll-ldr` -> `dos-dll`. **No** cyclic imports.
+* **MUST** maintain strict upward layering: `base-abi` -> `dosdll-sys` -> `dosdll-rt` -> `dosdll-ldr` -> `dosdll-dll`. **No** cyclic imports.
 * **MUST NOT** depend on any `doskrnl/*`, `base/bootabi`, `boot/*`, `sdk/*`, or `drv/*` crate.
-* **MUST** declare `#![no_std]` in all four crates (no dynamic allocation before `dos-dll-rt` heap init).
+* **MUST** declare `#![no_std]` in all four crates (no dynamic allocation before `dosdll-rt` heap init).
 * **MUST** keep zero third-party `crates.io` dependencies across all of `dosdll/`.
-* **MUST** NOT contain `PT_TLS` or rely on GOT/static-pointer accesses inside `dos-dll-*` code executed before bootstrap Step 2 finishes relocating `dos.dll`.
+* **MUST** NOT contain `PT_TLS` or rely on GOT/static-pointer accesses inside `dosdll-*` code executed before bootstrap Step 2 finishes relocating `dos.dll`.
 
 ### 2.2 Required `unsafe` Lints & Safety Documentation
 
@@ -83,12 +83,12 @@ Each crate **MUST** satisfy three-tier safety documentation:
 ### 2.3 Security & Arithmetic Requirements
 
 1. **Checked Arithmetic:** Every pointer-plus-length check, ELF64 header/phdr/relocation/TLS calculation, heap size/alignment rounding, and buffer copy MUST use `checked_add`, `checked_mul`, and `checked_sub`.
-2. **Checked Slice Reconstruction:** At the `extern "C"` boundary in `dos-dll`, reconstruct slices from `DosStr`, `DosBuf`, and `DosMutBuf` only after validating:
+2. **Checked Slice Reconstruction:** At the `extern "C"` boundary in `dosdll-dll`, reconstruct slices from `DosStr`, `DosBuf`, and `DosMutBuf` only after validating:
    * If `len == 0`, return an empty slice without dereferencing `ptr`.
    * If `len > 0`, `ptr` MUST be non-null, `len <= isize::MAX`, and `ptr as usize + len` must not overflow.
    * For `DosStr`, validate UTF-8 where contractually required; reject interior NUL bytes (`\0`) for paths and module/symbol names.
 3. **No Unwinding Across C ABI:** Use `"panic-strategy": "abort"` and route fatal unrecoverable errors through `DosAbort`.
-4. **No Path Lookups in Binary Load Syscalls:** `dos-dll-ldr` opens `*.dll` files via `DosWalk` -> `DosOpen` (read-only) and passes the open `DosFid` into `DosCreateSection` (never a path string).
+4. **No Path Lookups in Binary Load Syscalls:** `dosdll-ldr` opens `*.dll` files via `DosWalk` -> `DosOpen` (read-only) and passes the open `DosFid` into `DosCreateSection` (never a path string).
 5. **Naming Rule (Rule 13):** Exported syscalls use `Dos<Action>`, errors use `DosStatus`, and loader APIs use `Ldr*`. Never emit `Nt*` or `ntdll.dll` names.
 
 ---
@@ -99,7 +99,7 @@ Each crate **MUST** satisfy three-tier safety documentation:
 
 ```text
 dosdll/                         # Sole runtime library -> dos.dll
-  sys/                          # Crate: dos-dll-sys
+  sys/                          # Crate: dosdll-sys
     Cargo.toml
     SAFETY.md
     src/
@@ -107,7 +107,7 @@ dosdll/                         # Sole runtime library -> dos.dll
       arch/
         amd64.rs                # amd64 Ring 3 syscall trap stub
         aarch64.rs              # aarch64 EL0 svc #0 trap stub
-  rt/                           # Crate: dos-dll-rt
+  rt/                           # Crate: dosdll-rt
     Cargo.toml
     SAFETY.md
     src/
@@ -115,15 +115,15 @@ dosdll/                         # Sole runtime library -> dos.dll
       heap.rs                   # Segregated-freelist/slab arena (29A) + futex lock
       tls.rs                    # Static PT_TLS layout, TCB / DosSetThreadPointer
       arrays.rs                 # DT_INIT_ARRAY / DT_FINI_ARRAY invocation helpers
-  ldr/                          # Crate: dos-dll-ldr
+  ldr/                          # Crate: dosdll-ldr
     Cargo.toml
     SAFETY.md
     src/
       lib.rs                    # LdrInitializeThunk, LdrLoad, LdrUnload, LdrGetSymbol
-      elf.rs                    # dos_rtl::elf64 consumer, DT_NEEDED, PT_DYNAMIC parsing
+      elf.rs                    # base_rtl::elf64 consumer, DT_NEEDED, PT_DYNAMIC parsing
       reloc.rs                  # DT_RELA: RELATIVE, GLOB_DAT, JUMP_SLOT, 64, static TLS
       registry.rs               # Loaded module graph (pre-seeded dos.dll), refcounts, symtab
-  dll/                          # Crate: dos-dll (cdylib -> dos.dll)
+  dll/                          # Crate: dosdll-dll (cdylib -> dos.dll)
     Cargo.toml
     SAFETY.md
     src/
@@ -153,9 +153,9 @@ dosdll/                         # Sole runtime library -> dos.dll
 
 ## 4. Sub-Crate Design & Functional Requirements
 
-### 4.1 `dos-dll-sys` (`dosdll/sys`) — Syscall Trap Layer
+### 4.1 `dosdll-sys` (`dosdll/sys`) — Syscall Trap Layer
 
-* **Purpose:** Translate typed calls from `dos-dll-rt`, `dos-dll-ldr`, and `dos-dll` into Ring 3 -> Ring 0 / EL0 -> EL1 kernel traps using syscall IDs defined solely in `dos-abi`.
+* **Purpose:** Translate typed calls from `dosdll-rt`, `dosdll-ldr`, and `dosdll-dll` into Ring 3 -> Ring 0 / EL0 -> EL1 kernel traps using syscall IDs defined solely in `base-abi`.
 * **Architecture Isolation:**
   * `arch/amd64.rs`: `syscall` instruction preserving callee-saved registers and clobbers per trap ABI.
   * `arch/aarch64.rs`: `svc #0` preserving callee-saved registers.
@@ -164,19 +164,19 @@ dosdll/                         # Sole runtime library -> dos.dll
   * Convert raw trap return codes strictly into `DosStatus`.
   * Pass `DosStr`/`DosBuf`/`DosMutBuf` as explicit `(ptr, len)` pairs—never rely on implicit NUL-terminated C strings.
   * Support full `DOS_API_VERSION = 1` surface (**14A**), including `DosWaitProcess`, `DosWaitThread`, `DosCloseHandle`, `DosSetCwd`/`DosGetCwd`, `DosWstat`, `DosMapRing`, `DosSetThreadPointer`, `DosPostSrv`, `DosReserveRange`, `desired_addr` on `DosMapView`, `len` on `DosUnmapView`, and `cap_mask` on `DosCreateProcess`.
-  * Expose internal raw `raw_exit_process(code)` trap used by `dos-dll-rt::exit_process` and `dos-dll-rt::abort` (**28A**).
+  * Expose internal raw `raw_exit_process(code)` trap used by `dosdll-rt::exit_process` and `dosdll-rt::abort` (**28A**).
 
-### 4.2 `dos-dll-rt` (`dosdll/rt`) — Minimal Native Runtime
+### 4.2 `dosdll-rt` (`dosdll/rt`) — Minimal Native Runtime
 
 * **Purpose:** Provide process-local startup state, the segregated-freelist/slab heap allocator, static TLS helpers, constructor/destructor execution, cooperative exit wrapper, and fatal abort handling—zero external CRT required.
 * **Requirements:**
-  1. **Startup Info Storage:** Store the immutable `DosStartupInfo` pointer (already deep-copied and rebased into child space by `dos-ps`) received by `LdrInitializeThunk` and expose it via `DosGetStartupInfo()`.
+  1. **Startup Info Storage:** Store the immutable `DosStartupInfo` pointer (already deep-copied and rebased into child space by `doskrnl-ps`) received by `LdrInitializeThunk` and expose it via `DosGetStartupInfo()`.
   2. **Native Segregated-Freelist / Slab Heap (Decision 29A):**
      * Backed by 64 KiB–1 MiB anonymous kernel memory sections (`DosCreateSection(chunk, RW, DOS_INVALID_FID, &sec)` + `DosMapView(..., NULL, ...)` / `DosUnmapView(addr, len)`)—never one syscall per allocation and no POSIX `brk`/`sbrk`/`mmap`.
      * Maintain power-of-two size classes (e.g., 16 B through 32 KiB) in segregated freelists carved from arenas; oversized requests (> 32 KiB) map dedicated rounded-page sections directly and return them on free.
      * Validate `align` (non-zero power of two) and guard all size rounding with checked arithmetic.
      * Predictable edge cases: `DosHeapAlloc(0, align)` returns a unique aligned non-null sentinel (or null consistently documented; use non-null dangling aligned pointer matching Rust `GlobalAlloc` contract or return `NULL` only for OOM—standardize on aligned non-null sentinel for `size == 0` when `align` valid, no-op on `DosHeapFree(sentinel_or_null, 0, align)`). `DosHeapRealloc(NULL, 0, new_size, align)` behaves like `DosHeapAlloc(new_size, align)`; `DosHeapRealloc(ptr, old_size, 0, align)` frees `ptr` and returns the zero-size sentinel/`NULL`; otherwise copies `min(old_size, new_size)` bytes and frees `ptr` only after the new allocation succeeds (null on OOM without corrupting old block).
-     * Keep explicit `(ptr, size, align)` ABI for `dos-std`; `sdk/crt` layers malloc size headers above `DosHeapAlloc` to implement standard C `free(ptr)`.
+     * Keep explicit `(ptr, size, align)` ABI for `sdk-std`; `sdk/crt` layers malloc size headers above `DosHeapAlloc` to implement standard C `free(ptr)`.
      * Thread-safe using atomic lock paired with `DosWaitAddress` / `DosWakeAddress` (`DOS_WAIT_PRIVATE`, **18A**).
   3. **Static Thread-Local Storage (`PT_TLS`, Decision 27A):**
      * Compute static TLS template offsets and alignment for the main `*.exe` and startup `DT_NEEDED` `*.dll` modules using checked math.
@@ -188,16 +188,16 @@ dosdll/                         # Sole runtime library -> dos.dll
      * `DosExitThread` invokes the raw kernel exit syscall directly; the kernel switches off the thread stack and frees/unmaps the exited thread's stack and TLS block afterward (a thread never frees its own active stack).
   4. **Constructor / Destructor Arrays & `DosExitProcess` Wrapper (Decision 28A):**
      * Execute `DT_INIT_ARRAY` entries in forward order (dependencies **before** dependents; main executable **last**).
-     * `DosExitProcess(exit_code)` runs inside `dos-dll-rt`: acquires an atomic once-guard (`EXITING`) to prevent re-entrancy, executes `DT_FINI_ARRAY` in reverse order (main executable **first**; dependencies **last**), and then invokes the raw kernel exit trap (`raw_exit_process(exit_code)`).
+     * `DosExitProcess(exit_code)` runs inside `dosdll-rt`: acquires an atomic once-guard (`EXITING`) to prevent re-entrancy, executes `DT_FINI_ARRAY` in reverse order (main executable **first**; dependencies **last**), and then invokes the raw kernel exit trap (`raw_exit_process(exit_code)`).
      * If `e_entry(info)` returns `ret`, `LdrInitializeThunk` calls `DosExitProcess(ret)`.
   5. **Fatal Abort (`DosAbort`):**
      * `_Noreturn`: writes a bounded diagnostic message (`code` + `reason`) to `startup.stderr_fid` if valid (best-effort, ignoring write errors to prevent recursion), then calls `raw_exit_process(non_zero_code)` directly—**bypassing `DT_FINI_ARRAY` destructors**.
 
-### 4.3 `dos-dll-ldr` (`dosdll/ldr`) — User-Mode ELF64 Dynamic Loader
+### 4.3 `dosdll-ldr` (`dosdll/ldr`) — User-Mode ELF64 Dynamic Loader
 
 * **Purpose:** Bootstrap every new process (`LdrInitializeThunk`) and serve runtime dynamic library operations (`LdrLoad`, `LdrUnload`, `LdrGetSymbol`).
 * **Image Validation (Phdr-Only):**
-  * Reuses `#![forbid(unsafe_code)]` `dos_rtl::elf64` directly—**ignores section headers (`shdr`)**.
+  * Reuses `#![forbid(unsafe_code)]` `base_rtl::elf64` directly—**ignores section headers (`shdr`)**.
   * Enforces all 10 validation checks from `mtdos-design.md` §7.3, including `p_vaddr + p_memsz` overflow, non-overlapping `PT_LOAD` ranges, `DT_RELA` only (reject `DT_REL`, `DT_RELR`, `DT_TEXTREL`), `e_entry` inside `RX` for main `*.exe`, strict $\text{W} \oplus \text{X}$, non-exec `PT_GNU_STACK`, and exact `PT_NOTE` (`MT_KIND_EXE` for main image, `MT_KIND_DLL` for libraries; `namesz == 7`).
   * Trusts `PT_NOTE`, never the filename extension.
 * **Contiguous Multi-Segment Mapping (Decision 13A):**
@@ -208,14 +208,14 @@ dosdll/                         # Sole runtime library -> dos.dll
   4. Map each `PT_LOAD` segment at `desired_addr = base + (p_vaddr - min_vaddr)` using `DosMapView` (initially `RW` only when relocations must write to non-writable data before `RELRO` flip, otherwise final `R`/`RX`/`RW`; zero-fill any `.bss` tail where `p_memsz > p_filesz` inside mapped `RW` pages).
   5. On failure at any step, roll back via `DosUnmapView(base, span_size)`, `DosCloseHandle(sec)`, and `DosClunk(fid)`.
 * **`LdrInitializeThunk` Startup Sequence (Exact Order):**
-  `dos-ps` starts thread 0 of every new process at `dos.dll!LdrInitializeThunk` (NOT `e_entry`):
-  1. Store the `DosStartupInfo` pointer in `dos-dll-rt` (using direct PC-relative writes, **no GOT or `PT_TLS`**). Verify `info.abi_version == DOS_API_VERSION` (else `DosAbort(DOS_ERR_ABI_MISMATCH, ...)`).
+  `doskrnl-ps` starts thread 0 of every new process at `dos.dll!LdrInitializeThunk` (NOT `e_entry`):
+  1. Store the `DosStartupInfo` pointer in `dosdll-rt` (using direct PC-relative writes, **no GOT or `PT_TLS`**). Verify `info.abi_version == DOS_API_VERSION` (else `DosAbort(DOS_ERR_ABI_MISMATCH, ...)`).
   2. Apply `RELATIVE` base relocations for `dos.dll` (if relocated) and the main `*.exe` image. *(Pre-heap, zero dynamic allocations.)*
   3. Pre-seed `dos.dll` (pinned) and the main `*.exe` into the fixed bootstrap module registry table so `DT_NEEDED: dos.dll` resolves to the already-mapped `dos.dll` without mapping a second copy.
   4. Recursively resolve `DT_NEEDED` names exclusively under `\lib\` (**27A**) via `DosWalk` -> `DosOpen` (read-only) -> `DosReserveRange` -> `DosCreateSection` -> `DosMapView` (**13A**). Reject circular `DT_NEEDED` graphs with `DOS_ERR_BAD_FORMAT` (**26B**).
   5. Eagerly resolve all `GLOB_DAT` / `JUMP_SLOT` / `64` / static TLS relocations (`DF_BIND_NOW`; no lazy PLT stubs).
   6. Apply final $\text{W} \oplus \text{X}$ protections and `PT_GNU_RELRO` read-only flip via `DosProtectView`.
-  7. Initialize static `PT_TLS` + call `DosSetThreadPointer`, initialize the `dos-dll-rt` segregated-freelist heap, and run `DT_INIT_ARRAY` constructors (dependencies before executable).
+  7. Initialize static `PT_TLS` + call `DosSetThreadPointer`, initialize the `dosdll-rt` segregated-freelist heap, and run `DT_INIT_ARRAY` constructors (dependencies before executable).
   8. Call `let ret = e_entry(info);` (`DosEntryFn`). When it returns, invoke `DosExitProcess(ret)` (which runs `DT_FINI_ARRAY` in reverse order and traps out).
 * **Runtime Dynamic Loading (`LdrLoad`, `LdrUnload`, `LdrGetSymbol`):**
   * **Search Path (27A):** `\lib\` **only** (ASCII case-insensitive on mount prefix per **2A**; reject `\`, `/`, `..`, or NUL in bare DLL names with `DOS_ERR_INVALID_ARG`). Deduplicate against loaded modules by `DT_SONAME` / canonical name.
@@ -224,12 +224,12 @@ dosdll/                         # Sole runtime library -> dos.dll
   * **Symbol Lookup (`LdrGetSymbol`):** Bounds-checked lookup over `DT_SYMTAB` + `DT_STRTAB` + `DT_HASH` / `DT_GNU_HASH`. Return `DOS_ERR_NOT_FOUND` for absent or undefined symbols.
   * **Concurrency:** Protect the module registry with a futex-backed lock (`DosWaitAddress` / `DosWakeAddress`, `DOS_WAIT_PRIVATE`).
 
-### 4.4 `dos-dll` (`dosdll/dll`) — Composition Root & C ABI Exports
+### 4.4 `dosdll-dll` (`dosdll/dll`) — Composition Root & C ABI Exports
 
 * Builds `cdylib` ELF64 shared library `dos.dll` (`DT_SONAME = dos.dll`, zero `DT_NEEDED`, zero `PT_TLS`, `.mtnote` with `namesz = 7`, `MT_KIND_DLL`, `abi_version = 1`).
 * Exports every symbol in `dos.h` (Section 5) with exact `#[unsafe(no_mangle)] pub extern "C"` signatures.
 * Validates `DosStr`, `DosBuf`, `DosMutBuf`, and required non-null output pointers before delegating (returning `DOS_ERR_INVALID_ARG` on violations).
-* Any breaking ABI change requires bumping `DOS_API_VERSION` and `MT_KIND_DLL` `abi_version` together in `dos-abi`.
+* Any breaking ABI change requires bumping `DOS_API_VERSION` and `MT_KIND_DLL` `abi_version` together in `base-abi`.
 
 ---
 
@@ -303,7 +303,7 @@ typedef struct DosStr    { const char* ptr; size_t len; } DosStr;
 typedef struct DosBuf    { const uint8_t* ptr; size_t len; } DosBuf;
 typedef struct DosMutBuf { uint8_t* ptr; size_t len; } DosMutBuf;
 
-/* 16 bytes aligned in memory; packed 13 bytes on dos-proto wire. */
+/* 16 bytes aligned in memory; packed 13 bytes on base-proto wire. */
 typedef struct DosQid {
     uint8_t  kind;
     uint8_t  _pad[3];
@@ -432,22 +432,22 @@ _Noreturn void DosAbort(DosStatus code, DosStr reason);
 
 | API Group | Exported Functions | Implemented By | Kernel Syscall Trap? |
 | :--- | :--- | :--- | :--- |
-| **Namespace, CWD & I/O** | `DosBind`, `DosMount`, `DosPostSrv`, `DosWalk`, `DosOpen`, `DosCreate`, `DosRead`, `DosWrite`, `DosStat`, `DosWstat`, `DosRemove`, `DosClunk`, `DosPipe`, `DosShutdown`, `DosSetCwd`, `DosGetCwd` | `dos-dll` -> `dos-dll-sys` | Yes |
-| **Async & Completion (6A / 17A)** | `DosReadAsync`, `DosWriteAsync`, `DosFlush`, `DosWaitMany` | `dos-dll` -> `dos-dll-sys` | Yes |
-| **Processes, Threads & Futex** | `DosCreateProcess`, `DosWaitProcess`, `DosCreateThread`, `DosWaitThread`, `DosExitThread`, `DosCloseHandle`, `DosSetThreadPointer`, `DosWaitAddress`, `DosWakeAddress` | `dos-dll` -> `dos-dll-sys` *(+ TLS setup in `dos-dll-rt` for `DosCreateThread`)* | Yes |
-| **Exit Wrapper (28A)** | `DosExitProcess` | `dos-dll` -> `dos-dll-rt` -> `raw_exit_process` | Runs `DT_FINI_ARRAY`, then raw trap |
-| **Memory, Sections & Rings** | `DosReserveRange`, `DosCreateSection`, `DosMapView`, `DosUnmapView`, `DosProtectView`, `DosMapRing` | `dos-dll` -> `dos-dll-sys` | Yes |
-| **Time, Entropy & Drivers** | `DosQueryTime`, `DosGetRandom`, `DosLoadDriver`, `DosUnloadDriver` | `dos-dll` -> `dos-dll-sys` | Yes |
-| **Dynamic Loader (`Ldr*`)** | `LdrInitializeThunk`, `LdrLoad`, `LdrUnload`, `LdrGetSymbol` | `dos-dll` -> `dos-dll-ldr` | User mode (calls `DosWalk`/`Open`/`ReserveRange`/`CreateSection`/`MapView`/`ProtectView`) |
-| **Minimal CRT & Heap (29A)** | `DosHeapAlloc`, `DosHeapRealloc`, `DosHeapFree`, `DosGetStartupInfo`, `DosAbort` | `dos-dll` -> `dos-dll-rt` | User mode (slab arenas via `DosCreateSection`/`MapView`; `DosAbort` calls `DosWrite` + `raw_exit_process`) |
+| **Namespace, CWD & I/O** | `DosBind`, `DosMount`, `DosPostSrv`, `DosWalk`, `DosOpen`, `DosCreate`, `DosRead`, `DosWrite`, `DosStat`, `DosWstat`, `DosRemove`, `DosClunk`, `DosPipe`, `DosShutdown`, `DosSetCwd`, `DosGetCwd` | `dosdll-dll` -> `dosdll-sys` | Yes |
+| **Async & Completion (6A / 17A)** | `DosReadAsync`, `DosWriteAsync`, `DosFlush`, `DosWaitMany` | `dosdll-dll` -> `dosdll-sys` | Yes |
+| **Processes, Threads & Futex** | `DosCreateProcess`, `DosWaitProcess`, `DosCreateThread`, `DosWaitThread`, `DosExitThread`, `DosCloseHandle`, `DosSetThreadPointer`, `DosWaitAddress`, `DosWakeAddress` | `dosdll-dll` -> `dosdll-sys` *(+ TLS setup in `dosdll-rt` for `DosCreateThread`)* | Yes |
+| **Exit Wrapper (28A)** | `DosExitProcess` | `dosdll-dll` -> `dosdll-rt` -> `raw_exit_process` | Runs `DT_FINI_ARRAY`, then raw trap |
+| **Memory, Sections & Rings** | `DosReserveRange`, `DosCreateSection`, `DosMapView`, `DosUnmapView`, `DosProtectView`, `DosMapRing` | `dosdll-dll` -> `dosdll-sys` | Yes |
+| **Time, Entropy & Drivers** | `DosQueryTime`, `DosGetRandom`, `DosLoadDriver`, `DosUnloadDriver` | `dosdll-dll` -> `dosdll-sys` | Yes |
+| **Dynamic Loader (`Ldr*`)** | `LdrInitializeThunk`, `LdrLoad`, `LdrUnload`, `LdrGetSymbol` | `dosdll-dll` -> `dosdll-ldr` | User mode (calls `DosWalk`/`Open`/`ReserveRange`/`CreateSection`/`MapView`/`ProtectView`) |
+| **Minimal CRT & Heap (29A)** | `DosHeapAlloc`, `DosHeapRealloc`, `DosHeapFree`, `DosGetStartupInfo`, `DosAbort` | `dosdll-dll` -> `dosdll-rt` | User mode (slab arenas via `DosCreateSection`/`MapView`; `DosAbort` calls `DosWrite` + `raw_exit_process`) |
 
 ---
 
 ## 6. Ecosystem Boundaries (Callers of `dos.dll`)
 
-* **`sdk/std` (`dos-std`, M1):** Safe `#![no_std]` Rust wrapper over `dos.dll` (RAII `DosFid`/`DosHandle`, typed I/O, pipelines, `GlobalAlloc` over `(ptr, size, align)`). Depends internally on `dos-abi` and links `dos.dll` dynamically.
-* **`sdk/udrv` (`dos-udrv-sdk`, M2):** Ring 3 driver server loop (publishing via `DosPipe` + `DosPostSrv`, **15A**) & BAR/IRQ/DMA helpers layered on `dos-std` + `dos-proto` + `dos-ring`, running inside `DOS_NS_CLEAN` sandboxes with explicit `cap_mask` (**16A**, **32A**).
-* **`sdk/crt` (`dos-crt`, M3):** Optional C runtime shim targeting `dos.dll` directly (adds malloc size headers for standard `free(ptr)` per **29A**).
+* **`sdk/std` (`sdk-std`, M1):** Safe `#![no_std]` Rust wrapper over `dos.dll` (RAII `DosFid`/`DosHandle`, typed I/O, pipelines, `GlobalAlloc` over `(ptr, size, align)`). Depends internally on `base-abi` and links `dos.dll` dynamically.
+* **`sdk/udrv` (`sdk-udrv`, M2):** Ring 3 driver server loop (publishing via `DosPipe` + `DosPostSrv`, **15A**) & BAR/IRQ/DMA helpers layered on `sdk-std` + `base-proto` + `base-ring`, running inside `DOS_NS_CLEAN` sandboxes with explicit `cap_mask` (**16A**, **32A**).
+* **`sdk/crt` (`sdk-crt`, M3):** Optional C runtime shim targeting `dos.dll` directly (adds malloc size headers for standard `free(ptr)` per **29A**).
 * **Rust `library/std` PAL (`pal::mtdos`, M3 — Decision 8A Phase 2):** Upstream Rust standard library platform abstraction targeting `dos.dll` exclusively.
 
 ---
@@ -457,15 +457,15 @@ _Noreturn void DosAbort(DosStatus code, DosStr reason);
 * **Bootstrap Failures:** Malformed `DosStartupInfo` (wrong `abi_version`), corrupt `*.exe`/`*.dll` headers, circular `DT_NEEDED`, or missing `\lib\` dependencies during `LdrInitializeThunk` invoke `DosAbort` with `DOS_ERR_ABI_MISMATCH`, `DOS_ERR_BAD_FORMAT`, or `DOS_ERR_NOT_FOUND`.
 * **Runtime `Ldr*` Failures:** Errors during `LdrLoad`, `LdrUnload`, or `LdrGetSymbol` return `DosStatus` cleanly with full rollback (`DosUnmapView`, `DosCloseHandle`, `DosClunk`).
 * **Partial Read/Write & Cancellation:** `DosRead`/`DosWrite` return `DOS_OK` with `0` bytes read for EOF; async requests cancelled via `DosFlush` settle cleanly in `DosWaitMany` before `Rflush` completes (**20A**).
-* **No Path Parsing in `dos.dll`:** `dos.dll` never interprets `\` or drive letters (`A:`–`Z:`); it validates non-null bounds and rejects interior NUL bytes before handing `DosStr` to `dos-ns` (**2A**).
+* **No Path Parsing in `dos.dll`:** `dos.dll` never interprets `\` or drive letters (`A:`–`Z:`); it validates non-null bounds and rejects interior NUL bytes before handing `DosStr` to `doskrnl-ns` (**2A**).
 
 ---
 
 ## 8. Verification Gates & Milestone Alignment
 
 Matches `mt_dos_roadmap.md`:
-* `cargo xtask check-deps`: Verifies `dos-dll-sys` -> `dos-dll-rt` -> `dos-dll-ldr` -> `dos-dll` edges, zero `base/bootabi` import, and zero third-party deps.
+* `cargo xtask check-deps`: Verifies `dosdll-sys` -> `dosdll-rt` -> `dosdll-ldr` -> `dosdll-dll` edges, zero `base/bootabi` import, and zero third-party deps.
 * `cargo xtask check-safety`: Verifies `SAFETY.md` and required `unsafe` deny lints across all four `dosdll/*` crates.
-* `cargo xtask check-elf`: Asserts `dos.dll` passes `dos_rtl::elf64`, `-z separate-code`, strict $\text{W} \oplus \text{X}$, non-exec `PT_GNU_STACK`, `PT_GNU_RELRO`, `PT_NOTE` (`namesz = 7`, `MT_KIND_DLL`), `DT_SONAME = dos.dll`, zero `DT_NEEDED`, zero `PT_TLS`, and that `sm.exe`/`cmd.exe` link **only `dos.dll`**.
+* `cargo xtask check-elf`: Asserts `dos.dll` passes `base_rtl::elf64`, `-z separate-code`, strict $\text{W} \oplus \text{X}$, non-exec `PT_GNU_STACK`, `PT_GNU_RELRO`, `PT_NOTE` (`namesz = 7`, `MT_KIND_DLL`), `DT_SONAME = dos.dll`, zero `DT_NEEDED`, zero `PT_TLS`, and that `sm.exe`/`cmd.exe` link **only `dos.dll`**.
 * `cargo xtask check-aarch64`: Compile-checks `dos.dll` (`aarch64-unknown-mtdos`) on every change (**11A**).
 * `cargo xtask test-qemu`: Exercises `LdrInitializeThunk`, slab heap, `DosReserveRange`/`DosMapView`, `DosPipe`, `DosCreateProcess`, `DosWaitProcess`, `DosSetCwd`/`DosGetCwd`, and `cmd.exe` end-to-end under QEMU/OVMF.

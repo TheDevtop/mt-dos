@@ -3,7 +3,7 @@
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use dos_hal::USER_VA_END;
+use doskrnl_hal_core::USER_VA_END;
 
 use crate::cpu::{MSR_EFER, MSR_FMASK, MSR_KERNEL_GS_BASE, MSR_LSTAR, MSR_STAR, rdmsr, wrmsr};
 use crate::trap::{KCODE, UDATA};
@@ -94,7 +94,7 @@ pub unsafe fn set_kernel_stack(rsp: u64) {
 extern "C" fn mtdos_syscall_dispatch(f: &mut SyscallFrame) {
     let h = HANDLER.load(Ordering::Acquire);
     if h == 0 {
-        f.rax = dos_abi::DOS_ERR_UNSUPPORTED as u64;
+        f.rax = base_abi::DOS_ERR_UNSUPPORTED as u64;
     } else {
         // SAFETY: HANDLER only ever holds a fn(&mut SyscallFrame) stored by
         // set_syscall_handler.

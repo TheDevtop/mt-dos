@@ -3,9 +3,9 @@
 //! Validates doskrnl.exe and lays it out in one physical span, relocated
 //! for KERNEL_VIRT_BASE.
 
-use dos_abi::MT_KIND_KRNL;
-use dos_boot_abi::{BOOT_ABI_VERSION, KERNEL_VIRT_BASE};
-use dos_rtl::elf64::{
+use base_abi::MT_KIND_KRNL;
+use base_bootabi::{BOOT_ABI_VERSION, KERNEL_VIRT_BASE};
+use base_rtl::elf64::{
     self, DT_INIT_ARRAY, DT_NEEDED, DT_RELA, DT_RELAENT, DT_RELASZ, Note, PF_W, PF_X, PT_INTERP, PT_LOAD, PT_TLS,
 };
 
@@ -29,7 +29,7 @@ pub struct Kernel {
     pub nsegs: usize,
 }
 
-const BAD: u64 = dos_abi::DOS_ERR_BAD_FORMAT as u64;
+const BAD: u64 = base_abi::DOS_ERR_BAD_FORMAT as u64;
 
 pub fn load(mem: &Mem, file: &[u8]) -> Result<Kernel, Fail> {
     let elf = elf64::parse(file, arch::MACHINE, MT_KIND_KRNL).map_err(|e| ("not an MT_KIND_KRNL image", e as u64))?;

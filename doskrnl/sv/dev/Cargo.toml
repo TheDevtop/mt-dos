@@ -1,5 +1,5 @@
 [package]
-name = "dos-srv-dev"
+name = "doskrnl-sv-dev"
 version = "0.1.0"
 edition.workspace = true
 

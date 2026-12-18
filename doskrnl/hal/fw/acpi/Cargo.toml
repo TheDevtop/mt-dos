@@ -1,8 +1,8 @@
 [package]
-name = "dos-hal-acpi"
+name = "doskrnl-hal-fw-acpi"
 version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
-dos-abi = { path = "../../../../base/abi" }
-dos-hal = { path = "../../../../doskrnl/hal/core" }
+base-abi = { path = "../../../../base/abi" }
+doskrnl-hal-core = { path = "../../../../doskrnl/hal/core" }

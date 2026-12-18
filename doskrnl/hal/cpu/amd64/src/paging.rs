@@ -2,8 +2,8 @@
 
 //! 4-level page tables, reached through the HHDM.
 
-use dos_abi::{DOS_ERR_EXISTS, DOS_ERR_INVALID_ARG, DOS_ERR_NO_MEM, DosStatus};
-use dos_hal::{PhysAddr, VirtAddr};
+use base_abi::{DOS_ERR_EXISTS, DOS_ERR_INVALID_ARG, DOS_ERR_NO_MEM, DosStatus};
+use doskrnl_hal_core::{PhysAddr, VirtAddr};
 
 pub const PTE_P: u64 = 1 << 0;
 pub const PTE_W: u64 = 1 << 1;

@@ -1,9 +1,9 @@
 [package]
-name = "dos-hal-dt"
+name = "doskrnl-hal-fw-dt"
 version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
-dos-abi = { path = "../../../../base/abi" }
-dos-boot-abi = { path = "../../../../base/bootabi" }
-dos-rtl = { path = "../../../../base/rtl" }
+base-abi = { path = "../../../../base/abi" }
+base-bootabi = { path = "../../../../base/bootabi" }
+base-rtl = { path = "../../../../base/rtl" }

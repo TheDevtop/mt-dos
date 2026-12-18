@@ -1,5 +1,5 @@
 [package]
-name = "dos-srv-proc"
+name = "doskrnl-sv-proc"
 version = "0.1.0"
 edition.workspace = true
 

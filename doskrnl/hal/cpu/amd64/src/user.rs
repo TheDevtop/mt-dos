@@ -3,8 +3,8 @@
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use dos_abi::{DOS_ERR_ACCESS, DosStatus};
-use dos_hal::{VirtAddr, user_range_ok};
+use base_abi::{DOS_ERR_ACCESS, DosStatus};
+use doskrnl_hal_core::{VirtAddr, user_range_ok};
 
 use crate::cpu::{CR4_SMAP, CR4_SMEP, has_feature, read_cr4, write_cr4};
 use crate::trap::TrapFrame;

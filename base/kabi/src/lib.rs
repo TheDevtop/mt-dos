@@ -1,6 +1,6 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Stable C ABI between dos-kdrv-loader and Ring 0 sys-*.sys drivers.
+//! Stable C ABI between doskrnl-drv and Ring 0 sys-*.sys drivers.
 //!
 //! IRQL contract:
 //! - DriverVtable on_msg, on_flush, on_reply and on_unload run at Passive
@@ -19,7 +19,7 @@
 
 use core::ffi::c_void;
 
-pub use dos_abi::DosStatus;
+pub use base_abi::DosStatus;
 
 pub const KDRV_ABI_VERSION: u32 = 1;
 

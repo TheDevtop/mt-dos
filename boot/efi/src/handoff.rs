@@ -2,7 +2,7 @@
 
 //! Kernel page tables and the BootInfo the kernel receives.
 
-use dos_boot_abi::{
+use base_bootabi::{
     BOOT_STACK_SIZE, BOOT_STACK_TOP, BootMemoryKind, BootMemoryRegion, HHDM_BASE, KERNEL_VIRT_BASE, MMIO_BASE,
 };
 

@@ -1,4 +1,4 @@
-# dos-hal-dt safety
+# doskrnl-hal-fw-dt safety
 
 ## Why `unsafe`
 
@@ -6,7 +6,7 @@ The DTB is physical memory the kernel reaches through the HHDM.
 
 ## Where
 
-Only `from_hhdm`. Parsing is `dos_rtl::fdt`, which forbids `unsafe`.
+Only `from_hhdm`. Parsing is `base_rtl::fdt`, which forbids `unsafe`.
 
 ## Invariants
 

@@ -1,5 +1,5 @@
 [package]
-name = "dos-hal-aarch64"
+name = "doskrnl-hal-cpu-aarch64"
 version = "0.1.0"
 edition.workspace = true
 

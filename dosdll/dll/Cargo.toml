@@ -1,5 +1,5 @@
 [package]
-name = "dos-dll"
+name = "dosdll-dll"
 version = "0.1.0"
 edition.workspace = true
 

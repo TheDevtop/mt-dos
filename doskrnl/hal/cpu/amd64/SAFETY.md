@@ -1,4 +1,4 @@
-# dos-hal-amd64 safety
+# doskrnl-hal-cpu-amd64 safety
 
 ## Why `unsafe`
 

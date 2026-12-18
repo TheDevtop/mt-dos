@@ -3,200 +3,200 @@
 version = 4
 
 [[package]]
-name = "cmd"
+name = "base-abi"
 version = "0.1.0"
 
 [[package]]
-name = "dos-abi"
+name = "base-bootabi"
 version = "0.1.0"
 
 [[package]]
-name = "dos-boot-abi"
-version = "0.1.0"
-
-[[package]]
-name = "dos-boot-efi"
+name = "base-kabi"
 version = "0.1.0"
 dependencies = [
- "dos-abi",
- "dos-boot-abi",
- "dos-boot-vid",
- "dos-rtl",
+ "base-abi",
 ]
 
 [[package]]
-name = "dos-boot-vid"
+name = "base-proto"
 version = "0.1.0"
 dependencies = [
- "dos-boot-abi",
+ "base-abi",
 ]
 
 [[package]]
-name = "dos-dll"
+name = "base-ring"
 version = "0.1.0"
 
 [[package]]
-name = "dos-dll-ldr"
-version = "0.1.0"
-
-[[package]]
-name = "dos-dll-rt"
-version = "0.1.0"
-
-[[package]]
-name = "dos-dll-sys"
-version = "0.1.0"
-
-[[package]]
-name = "dos-exec"
+name = "base-rtl"
 version = "0.1.0"
 dependencies = [
- "dos-abi",
- "dos-boot-abi",
- "dos-hal",
- "dos-hal-aarch64",
- "dos-hal-acpi",
- "dos-hal-amd64",
- "dos-hal-vm",
+ "base-abi",
 ]
 
 [[package]]
-name = "dos-hal"
+name = "boot-efi"
 version = "0.1.0"
 dependencies = [
- "dos-abi",
- "dos-boot-abi",
+ "base-abi",
+ "base-bootabi",
+ "base-rtl",
+ "boot-vid",
 ]
 
 [[package]]
-name = "dos-hal-aarch64"
-version = "0.1.0"
-
-[[package]]
-name = "dos-hal-acpi"
+name = "boot-vid"
 version = "0.1.0"
 dependencies = [
- "dos-abi",
- "dos-hal",
+ "base-bootabi",
 ]
 
 [[package]]
-name = "dos-hal-amd64"
+name = "dosdll-dll"
+version = "0.1.0"
+
+[[package]]
+name = "dosdll-ldr"
+version = "0.1.0"
+
+[[package]]
+name = "dosdll-rt"
+version = "0.1.0"
+
+[[package]]
+name = "dosdll-sys"
+version = "0.1.0"
+
+[[package]]
+name = "doskrnl-drv"
+version = "0.1.0"
+
+[[package]]
+name = "doskrnl-ex"
 version = "0.1.0"
 dependencies = [
- "dos-abi",
- "dos-hal",
+ "base-abi",
+ "base-bootabi",
+ "doskrnl-hal-core",
+ "doskrnl-hal-cpu-aarch64",
+ "doskrnl-hal-cpu-amd64",
+ "doskrnl-hal-fw-acpi",
+ "doskrnl-hal-plat-vm",
 ]
 
 [[package]]
-name = "dos-hal-dt"
+name = "doskrnl-hal-core"
 version = "0.1.0"
 dependencies = [
- "dos-abi",
- "dos-boot-abi",
- "dos-rtl",
+ "base-abi",
+ "base-bootabi",
 ]
 
 [[package]]
-name = "dos-hal-vm"
+name = "doskrnl-hal-cpu-aarch64"
+version = "0.1.0"
+
+[[package]]
+name = "doskrnl-hal-cpu-amd64"
 version = "0.1.0"
 dependencies = [
- "dos-abi",
- "dos-boot-abi",
- "dos-hal",
+ "base-abi",
+ "doskrnl-hal-core",
 ]
 
 [[package]]
-name = "dos-kdrv-abi"
+name = "doskrnl-hal-fw-acpi"
 version = "0.1.0"
 dependencies = [
- "dos-abi",
+ "base-abi",
+ "doskrnl-hal-core",
 ]
 
 [[package]]
-name = "dos-kdrv-loader"
-version = "0.1.0"
-
-[[package]]
-name = "dos-kdrv-sdk"
-version = "0.1.0"
-
-[[package]]
-name = "dos-ke"
-version = "0.1.0"
-
-[[package]]
-name = "dos-mm-core"
-version = "0.1.0"
-
-[[package]]
-name = "dos-mm-section"
-version = "0.1.0"
-
-[[package]]
-name = "dos-msg"
-version = "0.1.0"
-
-[[package]]
-name = "dos-ns"
-version = "0.1.0"
-
-[[package]]
-name = "dos-proto"
+name = "doskrnl-hal-fw-dt"
 version = "0.1.0"
 dependencies = [
- "dos-abi",
+ "base-abi",
+ "base-bootabi",
+ "base-rtl",
 ]
 
 [[package]]
-name = "dos-ps"
-version = "0.1.0"
-
-[[package]]
-name = "dos-ring"
-version = "0.1.0"
-
-[[package]]
-name = "dos-rtl"
+name = "doskrnl-hal-plat-vm"
 version = "0.1.0"
 dependencies = [
- "dos-abi",
+ "base-abi",
+ "base-bootabi",
+ "doskrnl-hal-core",
 ]
 
 [[package]]
-name = "dos-srv-dev"
+name = "doskrnl-ke-ts"
 version = "0.1.0"
 
 [[package]]
-name = "dos-srv-env"
+name = "doskrnl-ke-vm"
 version = "0.1.0"
 
 [[package]]
-name = "dos-srv-net"
+name = "doskrnl-mm"
 version = "0.1.0"
 
 [[package]]
-name = "dos-srv-pipe"
+name = "doskrnl-msg"
 version = "0.1.0"
 
 [[package]]
-name = "dos-srv-proc"
+name = "doskrnl-ns"
 version = "0.1.0"
 
 [[package]]
-name = "dos-srv-srv"
+name = "doskrnl-ps"
 version = "0.1.0"
 
 [[package]]
-name = "dos-srv-vol"
+name = "doskrnl-sv-dev"
 version = "0.1.0"
 
 [[package]]
-name = "dos-std"
+name = "doskrnl-sv-env"
 version = "0.1.0"
 
 [[package]]
-name = "sm"
+name = "doskrnl-sv-net"
+version = "0.1.0"
+
+[[package]]
+name = "doskrnl-sv-pipe"
+version = "0.1.0"
+
+[[package]]
+name = "doskrnl-sv-proc"
+version = "0.1.0"
+
+[[package]]
+name = "doskrnl-sv-srv"
+version = "0.1.0"
+
+[[package]]
+name = "doskrnl-sv-vol"
+version = "0.1.0"
+
+[[package]]
+name = "sdk-kdrv"
+version = "0.1.0"
+
+[[package]]
+name = "sdk-std"
+version = "0.1.0"
+
+[[package]]
+name = "usr-cmd"
+version = "0.1.0"
+
+[[package]]
+name = "usr-sm"
 version = "0.1.0"
 
 [[package]]

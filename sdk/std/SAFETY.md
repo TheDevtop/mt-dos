@@ -1,3 +1,3 @@
-# dos-std safety
+# sdk-std safety
 
 No `unsafe` code yet.

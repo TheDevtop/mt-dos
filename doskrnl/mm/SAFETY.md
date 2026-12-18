@@ -1,3 +1,3 @@
-# dos-mm-section safety
+# doskrnl-mm safety
 
 No `unsafe` code yet.

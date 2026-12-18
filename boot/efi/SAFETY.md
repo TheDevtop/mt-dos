@@ -1,4 +1,4 @@
-# dos-boot-efi safety
+# boot-efi safety
 
 ## Why `unsafe`
 
