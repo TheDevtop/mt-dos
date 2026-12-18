@@ -736,7 +736,7 @@ fn fat_use(n: &mut Namespace) -> Result<bool, DosStatus> {
     r?;
     let readme = read_file(n, "\\fat\\README.TXT")? == README;
     let root = names(&read_file(n, "\\fat\\")?)?;
-    let listed = ["README.TXT", "EFI", "MT-DOS"].iter().all(|x| root.iter().any(|r| r == x));
+    let listed = ["README.TXT", "EFI", "DOS"].iter().all(|x| root.iter().any(|r| r == x));
     let (d, _) = n.walk("\\fat")?;
     let refused = n.create(d, "con.txt", ORDWR, QID_FILE).err() == Some(DOS_ERR_INVALID_ARG);
     let (f, _, _) = n.create(d, "Scratch File.txt", ORDWR, QID_FILE)?;

@@ -16,6 +16,7 @@
 * **UEFI bootloader, `BootInfo` & RAM boot bundle:** `boot-design.md`
 * **Kernel internals, HAL, subsystems, drivers & boot sequence:** `doskrnl-design.md`
 * **Ordered slices, verification gates & Milestones 1–3:** `roadmap.md`
+* **On-disk `C:\` layout & namespace union bindings:** `fsdir-design.md`
 
 ---
 
@@ -26,7 +27,7 @@
 Core design principles:
 
 1. **One Runtime Library (Decision 8A & Rule 10):** Regular `main()` programs, `sdk-std`, optional C runtimes (`sdk/crt`), and the future Rust `library/std` PAL (`pal::mtdos`) MUST link **only `dos.dll`**. MT-DOS explicitly rejects multi-DLL runtime webs (`kernel32.dll`, `msvcrt.dll`, `ntdll.dll`).
-2. **Kernel-Cached, Always-Mapped Entry:** `doskrnl-mm` caches a read-only/RX section of `C:\lib\dos.dll` during Phase 1 boot and maps it copy-on-write into every new process. `PT_INTERP` is unused; `doskrnl-ps` starts thread 0 of every process directly at `dos.dll!LdrInitializeThunk`—not at the executable's `e_entry`.
+2. **Kernel-Cached, Always-Mapped Entry:** `doskrnl-mm` caches a read-only/RX section of `C:\DOS\Library\dos.dll` during Phase 1 boot and maps it copy-on-write into every new process. `PT_INTERP` is unused; `doskrnl-ps` starts thread 0 of every process directly at `dos.dll!LdrInitializeThunk`—not at the executable's `e_entry`.
 3. **Strict Isolation of Trap Stubs:** `dosdll-sys` is the **only** user-mode component allowed to contain architecture-specific syscall trap assembly (`amd64` / `aarch64`). Applications and SDKs never emit raw trap instructions or depend on kernel trap numbering directly.
 4. **Eager, Hardened Dynamic Loading:** `dosdll-ldr` parses ELF64 **program headers (`phdr`) only** (ignoring `shdr`), reserves contiguous virtual spans via `DosReserveRange` (**13A**), resolves all `DT_NEEDED` dependencies exclusively from `\lib\` (**27A**) eagerly (`DF_BIND_NOW`, no lazy PLT stubs), applies `PT_GNU_RELRO`, and enforces strict $\text{W} \oplus \text{X}$ before any executable constructor or `e_entry` runs.
 5. **Minimal, Safe C ABI Surface:** `dos.dll` exposes flat `extern "C"` functions returning `DosStatus` (`u32`, `0 = DOS_OK`) and handles raw buffer/pointer validation with checked arithmetic. Higher-level ergonomics (RAII `DosFid`, Rust slices, `Result`) live above `dos.dll` in `sdk/std` (`sdk-std`).
@@ -147,7 +148,7 @@ dosdll/                         # Sole runtime library -> dos.dll
 | **Stack (`PT_GNU_STACK`)** | Non-executable (`PF_X == 0`) | Non-executable (`PF_X == 0`) | Non-executable (`PF_X == 0`) |
 | **Memory Protection** | Strict $\text{W} \oplus \text{X}$ (`-z separate-code`) | Strict $\text{W} \oplus \text{X}$ | Strict $\text{W} \oplus \text{X}$ |
 
-**Required Target & Linker Flags (`tgt/`):** `"relocation-model": "pic"`, `-z separate-code`, `-z max-page-size=4096`, `-z noexecstack`, `-z now`, `-z relro`. Installed canonically at `C:\lib\dos.dll` (bound to `\lib\dos.dll` during kernel Phase 1).
+**Required Target & Linker Flags (`tgt/`):** `"relocation-model": "pic"`, `-z separate-code`, `-z max-page-size=4096`, `-z noexecstack`, `-z now`, `-z relro`. Installed canonically at `C:\DOS\Library\dos.dll` (bound to `\lib\dos.dll` during kernel Phase 1).
 
 ---
 

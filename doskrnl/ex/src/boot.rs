@@ -2,7 +2,7 @@
 
 //! amd64 boot (doskrnl-design.md §8): Phase 0 brings up the memory and
 //! executive cores; Phase 1 starts the built-in servers, loads the boot
-//! drivers from boot.bnd, mounts C:\ and spawns C:\sys\sm.exe.
+//! drivers from boot.bnd, mounts C:\ and spawns C:\DOS\Programs\sm.exe.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -11,7 +11,7 @@ use alloc::vec;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use base_abi::{DOS_BIND_REPLACE, DOS_CAP_ALL, DOS_ERR_BUSY, DOS_ERR_NOT_FOUND, DOS_ERR_UNSUPPORTED, DOS_NS_COPY, DosStatus};
+use base_abi::{DOS_BIND_BEFORE, DOS_BIND_CREATE, DOS_BIND_REPLACE, DOS_CAP_ALL, DOS_ERR_BUSY, DOS_ERR_NOT_FOUND, DOS_ERR_UNSUPPORTED, DOS_NS_COPY, DosStatus};
 use base_bootabi::{
     BOOT_ABI_VERSION, BootBundleKind, BootInfo, BootMemoryKind, BootMemoryRegion, Bundle, HHDM_BASE,
     MTDB_FLAG_BOOT_CRITICAL,
@@ -242,7 +242,8 @@ pub unsafe fn bundle(info: &BootInfo) -> &'static [u8] {
 // The bundle has no room for a driver's cfg string.
 const CFG: [(&str, &[u8]); 2] = [("sys-virtio-blk.sys", b"transport=auto"), ("sys-fat.sys", b"blk=blk0;part=auto")];
 const FAT: &str = "fat0";
-const SM: &str = "C:\\sys\\sm.exe";
+const SM: &str = "C:\\DOS\\Programs\\sm.exe";
+const DOSDLL: &str = "C:\\DOS\\Library\\dos.dll";
 
 fn fail(what: &str) -> impl FnOnce(DosStatus) -> String + '_ {
     move |e| format!("{what}: error {e}")
@@ -269,11 +270,13 @@ fn phase1(mut ns: Namespace, info: &BootInfo, map: &[BootMemoryRegion]) -> Resul
     }
     let fat = doskrnl_sv_srv::lookup(FAT).ok_or_else(|| fail("\\srv\\fat0")(DOS_ERR_NOT_FOUND))?;
     ns.mount(fat, "C:\\", DOS_BIND_REPLACE, b"").map_err(fail("C:\\"))?;
-    let dll = open(&mut ns, "C:\\lib\\dos.dll", OREAD)?;
+    let dll = open(&mut ns, DOSDLL, OREAD)?;
     let r = ps::read_all(&ns, dll).and_then(|d| ps::load_dosdll(&d));
     let _ = ns.clunk(dll);
-    r.map_err(fail("C:\\lib\\dos.dll"))?;
-    ns.bind("C:\\lib", "\\lib", DOS_BIND_REPLACE).map_err(fail("\\lib"))?;
+    r.map_err(fail(DOSDLL))?;
+    ns.bind("C:\\DOS\\Library", "\\lib", DOS_BIND_REPLACE).map_err(fail("\\lib"))?;
+    // The override is optional: a disk without it still boots.
+    let _ = ns.bind("C:\\ProgramData\\Library", "\\lib", DOS_BIND_BEFORE | DOS_BIND_CREATE);
     // SAFETY: b and its entries are not used past here.
     unsafe { vm::reclaim(map, BootMemoryKind::BootBundle) };
 

@@ -189,9 +189,9 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     }
     let _ = writeln!(log, "MT-DOS loader");
 
-    let kfile = fs::read(&mem, image, "\\MT-DOS\\doskrnl.exe").unwrap_or_else(|e| fail(&mut log, "read doskrnl.exe", e));
+    let kfile = fs::read(&mem, image, "\\DOS\\doskrnl.exe").unwrap_or_else(|e| fail(&mut log, "read doskrnl.exe", e));
     let kernel = loader::load(&mem, kfile.slice()).unwrap_or_else(|e| fail(&mut log, "load doskrnl.exe", e));
-    let bnd = fs::read(&mem, image, "\\MT-DOS\\boot.bnd").unwrap_or_else(|e| fail(&mut log, "read boot.bnd", e));
+    let bnd = fs::read(&mem, image, "\\DOS\\boot.bnd").unwrap_or_else(|e| fail(&mut log, "read boot.bnd", e));
     let nbnd = match Bundle::parse(bnd.slice()) {
         Ok(b) => b.len(),
         Err(e) => fail(&mut log, "check boot.bnd", ("invalid MTDB bundle", e as u64)),

@@ -15,6 +15,7 @@
 * **Runtime library (`dos.dll`), loader & C ABI:** `dosdll-design.md`
 * **Kernel internals, HAL, subsystems, drivers & boot sequence:** `doskrnl-design.md`
 * **Ordered slices, verification gates & Milestones 1–3:** `roadmap.md`
+* **On-disk `C:\` layout & namespace union bindings:** `fsdir-design.md`
 
 ---
 
@@ -26,14 +27,14 @@ Core design principles:
 
 1. **Disposable Stage, Zero Policy:** Performs no scheduling, no driver orchestration, no TOML/config parsing (**3A**), and no filesystem driver loading of its own. All bootloader memory is reclaimable after Phase 0, and `boot.bnd` is freed after `C:\` mounts in Phase 1.
 2. **PE32+ Loader -> ELF64 OS:** UEFI firmware requires PE32+ `.efi` executables, while MT-DOS uses strict little-endian ELF64 `ET_DYN` binaries (`doskrnl.exe`, `*.exe`, `*.dll`, `sys-*.sys`). This boundary is strictly isolated in `boot/`.
-3. **Read-Only Firmware Media Access:** Reads `\MT-DOS\doskrnl.exe` and `\MT-DOS\boot.bnd` solely through UEFI `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` on the single GPT FAT32 partition serving both ESP and `C:\` in M1/M2 (**23B**). Never links `sys-fat.sys` and never supports NTFS.
+3. **Read-Only Firmware Media Access:** Reads `\DOS\doskrnl.exe` and `\DOS\boot.bnd` solely through UEFI `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` on the single GPT FAT32 partition serving both ESP and `C:\` in M1/M2 (**23B**). Never links `sys-fat.sys` and never supports NTFS.
 4. **Architecture-Symmetric Hand-Off:** Both `amd64` and `aarch64` populate the exact same `#[repr(C)]` `BootInfo` (`176` bytes, `base-bootabi`), establish strict $\text{W} \oplus \text{X}$ higher-half mappings for `doskrnl.exe`, map MMIO/framebuffer separately from Normal Write-Back RAM, and jump with interrupts masked and caches coherent.
 5. **Fail Loudly and Safely:** Any error before `ExitBootServices` prints clear diagnostics to both early console (GOP framebuffer if present) and serial/UART, then halts cleanly.
 
 ### 1.1 Out of Scope for the Bootloader
 
 * Parsing TOML or user configuration files (**3A** — strictly inside `sm.exe`).
-* Carrying non-storage drivers such as `sys-ps2kbd.sys` in `boot.bnd` (`sys-ps2kbd.sys` is loaded from `C:\drv\` by `sm.exe` with `boot = false`, **22B**).
+* Carrying non-storage drivers such as `sys-ps2kbd.sys` in `boot.bnd` (`sys-ps2kbd.sys` is loaded from `\drv\` by `sm.exe` with `boot = false`, **22B**).
 * Bringing up SMP Application Processors (APs) — executes on BSP only (**5A**).
 * Legacy BIOS / MBR / CSM booting.
 * NTFS support or custom primary filesystem readers (custom FS loads via `boot.bnd` in M3).
@@ -102,21 +103,23 @@ boot/
 
 ### 3.3 Canonical Shared GPT FAT32 Partition Layout (**23B**)
 
-A single GPT FAT32 partition serves as both the UEFI ESP and `C:\` in M1/M2 (giving QEMU and Raspberry Pi 4 one unified bootable image; splits into separate ESP + custom FS partitions in M3):
+A single GPT FAT32 partition serves as both the UEFI ESP and `C:\` in M1/M2 (giving QEMU and Raspberry Pi 4 one unified bootable image; splits into separate ESP + custom FS partitions in M3; `fsdir-design.md` is canonical):
 
 ```text
 \EFI\
   BOOT\
     BOOTX64.EFI                # amd64 UEFI bootloader (bootx64.efi)
     BOOTAA64.EFI               # aarch64 UEFI bootloader (bootaa64.efi)
-\MT-DOS\
+\DOS\
   doskrnl.exe                  # ELF64 ET_DYN kernel binary (MT_KIND_KRNL, 25A)
   boot.bnd                     # Contiguous RAM boot bundle (MTDB v1: sys-virtio-blk.sys, sys-fat.sys)
-\sys\                          # sm.exe, cmd.exe
-\bin\                          # util-*.exe
-\lib\                          # dos.dll
-\drv\                          # sys-*.sys (incl. amd64 sys-ps2kbd.sys, 22B), udrv-*.exe
-\cfg\                          # drivers.toml, mounts, net.toml
+  Programs\                    # sm.exe, cmd.exe, util-*.exe
+  Library\                     # dos.dll
+  Drivers\                     # sys-*.sys (incl. amd64 sys-ps2kbd.sys, 22B), udrv-*.exe
+  Config\                      # drivers.toml, mounts, net.toml
+\Programs\                     # Third-party apps, one folder each
+\ProgramData\                  # Config\, Drivers\, Library\ overrides
+\Home\                         # Documents\, Music\
 ```
 
 ---
@@ -130,8 +133,8 @@ A single GPT FAT32 partition serves as both the UEFI ESP and `C:\` in M1/M2 (giv
    * Locate `EFI_GRAPHICS_OUTPUT_PROTOCOL` (GOP), if present, and initialize `boot-vid` (including `red_mask`/`green_mask`/`blue_mask`/`reserved_mask` for `Bitmask` modes). Headless boot (no GOP) MUST succeed cleanly.
 2. **Locate ESP & Load Files into RAM:**
    * Open `EFI_LOADED_IMAGE_PROTOCOL` -> `DeviceHandle` -> `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL`.
-   * Read `\MT-DOS\doskrnl.exe` into bounded, 4 KiB-aligned `AllocatePages` (`EfiLoaderData`) memory.
-   * Read `\MT-DOS\boot.bnd` into contiguous, 4 KiB-aligned `AllocatePages` (`EfiLoaderData`) memory, recording its exact physical span so step 7 marks it `BootMemoryKind::BootBundle`.
+   * Read `\DOS\doskrnl.exe` into bounded, 4 KiB-aligned `AllocatePages` (`EfiLoaderData`) memory.
+   * Read `\DOS\boot.bnd` into contiguous, 4 KiB-aligned `AllocatePages` (`EfiLoaderData`) memory, recording its exact physical span so step 7 marks it `BootMemoryKind::BootBundle`.
 3. **Validate & Map `doskrnl.exe` (ELF64 `ET_DYN`, `MT_KIND_KRNL`):**
    * Validate using `#![forbid(unsafe_code)]` `base_rtl::elf64` (phdr-only; ignores `shdr`) requiring:
      * All 10 validation checks from `mtdos-design.md` §7.3 (magic, `ELFCLASS64`, `ELFDATA2LSB`, `EV_CURRENT`, `ET_DYN`, matching `e_machine`, checked bounds, non-overlapping `PT_LOAD`, `p_vaddr + p_memsz` overflow, congruence, strict $\text{W} \oplus \text{X}$, non-exec `PT_GNU_STACK`, `DT_RELA` only, `e_entry` inside `RX`).
@@ -141,7 +144,7 @@ A single GPT FAT32 partition serves as both the UEFI ESP and `C:\` in M1/M2 (giv
    * Allocate physical frames covering the rounded-up virtual span (zeroing `.bss`), record span as `BootMemoryKind::KernelImage`, copy `PT_LOAD` segments, and apply **`RELATIVE` relocations only** (`R_X86_64_RELATIVE` / `R_AARCH64_RELATIVE`).
 4. **Validate RAM Boot Bundle (`boot.bnd`):**
    * Validate `MTDB` magic, version (`1`), header size, checked `offset + size <= total_bytes`, 4 KiB payload alignment, non-overlapping spans, valid UTF-8 names (no `\`, `/`, `\0`), and **no duplicate entry names**.
-   * In M1 (`amd64`), `boot.bnd` carries `sys-virtio-blk.sys` and `sys-fat.sys`. (`sys-ps2kbd.sys` is NOT placed in `boot.bnd`; `sm.exe` loads it from `C:\drv\` per **22B**.)
+   * In M1 (`amd64`), `boot.bnd` carries `sys-virtio-blk.sys` and `sys-fat.sys`. (`sys-ps2kbd.sys` is NOT placed in `boot.bnd`; `sm.exe` loads it from `\drv\` per **22B**.)
 5. **Discover Firmware Tables & Emit Bring-Up Marker:**
    * Scan `ConfigurationTable` for `ACPI_20_TABLE_GUID` (preferred on `amd64`, fallback ACPI 1.0) and `EFI_DTB_TABLE_GUID` (primary on `aarch64`, scanned via `base_rtl::fdt` for `early_uart_*` per **31A**).
    * Record `runtime_services_phys` (optional).
@@ -311,7 +314,7 @@ Uncompressed little-endian archive packed by `xtask`:
 ## 8. Error Handling & Diagnostics
 
 * **Pre-`ExitBootServices`:** Print `[BOOT-ERR] <step>: <reason> (status=0x...)` to serial and `boot-vid`, then halt (`hlt` / `wfe`). Never silently drop back to the UEFI shell.
-* **Key Error Cases:** Missing `\MT-DOS\doskrnl.exe` or `boot.bnd`; `base_rtl::elf64` failure (including wrong `MT_KIND_*`, `RWX`, `DT_REL`, overlapping `PT_LOAD`); corrupt/overlapping/duplicate `MTDB` entries; missing ACPI RSDP (`amd64`) or DTB (`aarch64`); unsupported 4 KiB granule on `aarch64`; `ExitBootServices` retry exhaustion; insufficient contiguous RAM.
+* **Key Error Cases:** Missing `\DOS\doskrnl.exe` or `boot.bnd`; `base_rtl::elf64` failure (including wrong `MT_KIND_*`, `RWX`, `DT_REL`, overlapping `PT_LOAD`); corrupt/overlapping/duplicate `MTDB` entries; missing ACPI RSDP (`amd64`) or DTB (`aarch64`); unsupported 4 KiB granule on `aarch64`; `ExitBootServices` retry exhaustion; insufficient contiguous RAM.
 * **Post-`ExitBootServices`:** No UEFI calls allowed; draw fatal banner directly via mapped framebuffer or emit raw serial bytes, then halt forever.
 
 ---

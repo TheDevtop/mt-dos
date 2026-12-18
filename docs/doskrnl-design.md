@@ -14,6 +14,7 @@
 * **Runtime library (`dos.dll`), loader & C ABI:** `dosdll-design.md`
 * **UEFI bootloader, `BootInfo` & RAM boot bundle:** `boot-design.md`
 * **Ordered slices, verification gates & Milestones 1–3:** `roadmap.md`
+* **On-disk `C:\` layout & namespace union bindings:** `fsdir-design.md`
 
 ---
 
@@ -240,7 +241,7 @@ pub fn cpu() -> &'static dyn HalCpuCore;
 * **Protection (`prot`):** `DOS_PROT_READ = 1`, `DOS_PROT_WRITE = 2`, `DOS_PROT_EXEC = 4`; `READ` is required and `WRITE | EXEC` is rejected ($\text{W} \oplus \text{X}$). A writable view needs a section created with `WRITE`.
 * **User layout:** views and reservations go first-fit in `[USER_BASE = 64 KiB, USER_VA_END - 4 KiB)`. An `AddressSpace` frees its page tables when its last reference drops; `doskrnl-ps` has every exiting thread switch to the kernel root (`leave_user_space`) first.
 * **Images:** `map_image` lays out a validated image (`Image`: file section + `PT_LOAD` list) in one `DosReserveRange`-style reservation, zero-filling `.bss` (non-writable segments with `memsz > filesz` are rejected).
-* Caches the `C:\lib\dos.dll` image (`set_dosdll`/`dosdll`) mapped into every new process, and registers ring sections under opaque ids for `DosMapRing` (`register_ring`).
+* Caches the `C:\DOS\Library\dos.dll` image (`set_dosdll`/`dosdll`) mapped into every new process, and registers ring sections under opaque ids for `DosMapRing` (`register_ring`).
 
 ### 5.2 Message Routing (`doskrnl-msg`, `#![forbid(unsafe_code)]`)
 
@@ -337,7 +338,7 @@ pub struct ProcessIoState {
 | `\pipe\` | `doskrnl-sv-pipe` (Ring 0) | Full-duplex anonymous & named pipes |
 | `\net\` | `doskrnl-sv-net` (Ring 0) | Plan 9 TCP/IP tree (Option Y: `smoltcp`; loopback/stub in M1, **24A**) |
 | `\dev\` | `doskrnl-sv-dev` (Ring 0) | `null`, `zero`, `cons` (TX + cooked COM1/`kbd0` RX, **22B**), `kdrv\ctl`, `kdrv\<name>\stats` |
-| `\lib\` | Union bound to `C:\lib\` | System shared DLL search tree (**27A**) |
+| `\lib\` | Union bound to `C:\ProgramData\Library\` -> `C:\DOS\Library\` | System shared DLL search tree (**27A**) |
 | `C:\` | `sys-fat.sys` (Ring 0 M1) | Shared GPT FAT32 boot & system volume (**23B**) |
 
 ### 5.4 Process & Thread Manager (`doskrnl-ps`, `#![forbid(unsafe_code)]`)
@@ -490,7 +491,7 @@ pub type DriverEntryFn = extern "C" fn(
 * **`sys-virtio-blk.sys` (31A):** Abstracts over both VirtIO-PCI (`amd64` QEMU) and VirtIO-MMIO (`aarch64` QEMU `virt`). Publishes `\srv\blk0`. Receives `cfg` (e.g., `transport=auto`) from Phase 1 boot bundle. M1: the first virtio-blk on PCI (class `01:00`, vendor `0x1AF4`, device `0x1001`/`0x1042`), virtio 1.x modern transport, one 8-entry split virtqueue, polled (no IRQs), one request at a time through a 64 KiB DMA bounce buffer, 5 s timeout. `cfg` is `transport=auto` or `transport=pci`; the MMIO transport and its discovery come with the aarch64 kernel (M2). `\srv\blk0` is a root holding `data`, the whole disk (stat size = capacity; read-only if the device says so): reads and writes start on a 512-byte sector, a read's count is cut to whole sectors, a write's must be whole. Unload resets the device before freeing its DMA.
 * **`sys-fat.sys` (23B):** Talks to `\srv\blk0` via `open_channel`/`send_msg`. Includes a minimal `#![forbid(unsafe_code)]` MBR/GPT parser selecting the shared FAT32 ESP/`C:\` partition (or `part=<n>` from `cfg`/`attach_args`). Rejects reserved DOS names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with/without extension) and trailing dots/spaces (`DOS_ERR_INVALID_ARG`). Uses `query_time` for `mtime_ns`. M1: `cfg` is `blk=<srv>;part=auto|<n>`; `init` only opens the blk channel and publishes `\srv\fat0`, the volume (GPT, else MBR, else a bare file system; `part=auto` takes the first partition with a FAT32 boot sector, 512-byte sectors only) is opened at the first `Tattach`. Read, create (files and directories), write/extend, `OTRUNC`, `OAPPEND`, remove (empty directories only, else `DOS_ERR_BUSY`); `wstat` is `DOS_ERR_UNSUPPORTED` (no rename). Names match ignoring ASCII case; long names are read and written (VFAT LFN with a `BASE~N.EXT` alias; names that are exact upper-case 8.3 get no long name). Both FAT copies are written; FSInfo's free count is set to unknown on the first change. No caching beyond one FAT sector; each fid re-reads its directory entry. Qid paths are the 8.3 entry's disk position.
 * **`sys-test.sys`:** test only, built on `sdk-kdrv`: publishes `\srv\test` (one file, `hello`); `test-qemu` loads it from `boot.bnd` (not boot-critical), reads it, and unloads it.
-* **`sys-ps2kbd.sys` (22B — `amd64` only, `boot = false`):** Loaded by `sm.exe` from `C:\drv\sys-ps2kbd.sys`. Uses scoped `port_read_u8`/`port_write_u8` (`0x60`/`0x64`) and `register_irq(1, ...)` (routed via MADT ISO in `doskrnl-hal-fw-acpi`). Translates Set 1 scancodes (Shift/Ctrl/Alt/Enter/Backspace) to UTF-8 in a bounded ring buffer and publishes `\srv\kbd0` (fed into `\dev\cons` through `doskrnl_sv_dev::input`). Fails probe gracefully if no i8042 exists. M1: turns on the controller's IRQ 1 and translation and has the keyboard scan; the isr reads one byte into a 256-byte lock-free ring; reads translate it (US layout, Shift, Caps Lock, Ctrl+letter as control codes, Enter as CR; extended `E0` keys have no text) and park while there is no text. `\srv\kbd0` is a root holding `data`, read-only. `test-qemu` loads it from `boot.bnd` (non-critical) and types into it through QEMU's monitor; the image also carries it as `C:\drv\sys-ps2kbd.sys`.
+* **`sys-ps2kbd.sys` (22B — `amd64` only, `boot = false`):** Loaded by `sm.exe` from `\drv\sys-ps2kbd.sys`. Uses scoped `port_read_u8`/`port_write_u8` (`0x60`/`0x64`) and `register_irq(1, ...)` (routed via MADT ISO in `doskrnl-hal-fw-acpi`). Translates Set 1 scancodes (Shift/Ctrl/Alt/Enter/Backspace) to UTF-8 in a bounded ring buffer and publishes `\srv\kbd0` (fed into `\dev\cons` through `doskrnl_sv_dev::input`). Fails probe gracefully if no i8042 exists. M1: turns on the controller's IRQ 1 and translation and has the keyboard scan; the isr reads one byte into a 256-byte lock-free ring; reads translate it (US layout, Shift, Caps Lock, Ctrl+letter as control codes, Enter as CR; extended `E0` keys have no text) and park while there is no text. `\srv\kbd0` is a root holding `data`, read-only. `test-qemu` loads it from `boot.bnd` (non-critical) and types into it through QEMU's monitor; the image also carries it as `C:\DOS\Drivers\sys-ps2kbd.sys`.
 
 ### 7.3 5-Step Unload Quiesce Protocol (`DosUnloadDriver`)
 
@@ -512,10 +513,10 @@ pub type DriverEntryFn = extern "C" fn(
    * Run the self-checks (`doskrnl/ex/src/check.rs`, one line each for `test-qemu`) in namespaces copied from the kernel's, until user-space tests replace them.
    * Load every boot-critical `SysDriver` entry of RAM `boot.bnd`, in bundle order; the bundle has no cfg field, so `doskrnl-ex` keeps a name -> cfg table: `sys-virtio-blk.sys` (`cfg = "transport=auto"`), `sys-fat.sys` (`cfg = "blk=blk0;part=auto"`), else empty.
    * Mount `\srv\fat0` at `C:\` via `doskrnl-ns` (`attach_args = ""`).
-   * Cache `C:\lib\dos.dll` section; bind `\lib\` -> `C:\lib\` (snapshot bind).
+   * Cache `C:\DOS\Library\dos.dll` section; bind `\lib\` -> `C:\DOS\Library\`, then `C:\ProgramData\Library\` before it with `DOS_BIND_CREATE` if it exists (snapshot binds).
    * Free RAM `BootBundle` pages back to `doskrnl-ke-vm` (`reclaim`).
-   * Open `C:\sys\sm.exe` read-only and spawn it from the kernel process via `DosCreateProcess` (`DOS_NS_COPY`, `cap_mask = DOS_CAP_ALL`, `argv = ["C:\sys\sm.exe"]`, cwd `C:\`, stdin/stdout/stderr on one `\dev\cons` fid), then wait for it.
-   * A failing step, or `sm.exe` exiting, prints `boot: <step>: <error>` (or `boot: C:\sys\sm.exe exited <code>`) and ends the boot thread; the kernel idles.
+   * Open `C:\DOS\Programs\sm.exe` read-only and spawn it from the kernel process via `DosCreateProcess` (`DOS_NS_COPY`, `cap_mask = DOS_CAP_ALL`, `argv = ["C:\DOS\Programs\sm.exe"]`, cwd `C:\`, stdin/stdout/stderr on one `\dev\cons` fid), then wait for it.
+   * A failing step, or `sm.exe` exiting, prints `boot: <step>: <error>` (or `boot: C:\DOS\Programs\sm.exe exited <code>`) and ends the boot thread; the kernel idles.
 
 ---
 

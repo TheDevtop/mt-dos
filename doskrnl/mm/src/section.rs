@@ -170,7 +170,7 @@ pub(crate) fn ring(id: u64) -> Option<Arc<Section>> {
     RINGS.lock().1.get(&id).cloned()
 }
 
-/// The C:\lib\dos.dll cache slot, mapped into every new process.
+/// The C:\DOS\Library\dos.dll cache slot, mapped into every new process.
 pub fn set_dosdll(img: Image) {
     *DOSDLL.lock() = Some(Arc::new(img));
 }

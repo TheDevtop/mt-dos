@@ -216,7 +216,7 @@ pub fn image(bytes: &[u8], kind: u32) -> Result<Image, DosStatus> {
     Ok(Image { section, segs, entry: elf.entry })
 }
 
-/// Validates and caches C:\lib\dos.dll, which every new process maps.
+/// Validates and caches C:\DOS\Library\dos.dll, which every new process maps.
 pub fn load_dosdll(bytes: &[u8]) -> Result<(), DosStatus> {
     doskrnl_mm::set_dosdll(image(bytes, MT_KIND_DLL)?);
     Ok(())

@@ -17,6 +17,7 @@
 * **UEFI bootloader, `BootInfo` & RAM boot bundle:** `boot-design.md`
 * **Kernel internals, HAL, subsystems, drivers & boot sequence:** `doskrnl-design.md`
 * **Ordered slices, verification gates, M1 DoD & post-M1 phases:** `roadmap.md`
+* **On-disk `C:\` layout & namespace union bindings:** `fsdir-design.md`
 
 ---
 
@@ -91,7 +92,7 @@ All choices below are final. Do not re-open or introduce conflicting designs.
 | :--- | :--- | :--- | :--- |
 | **1A** | `base-proto` wire format | Custom 9P2000-style LE binary codec | 7-byte header: `size[4] msg_type[1] tag[2] payload[...]`. Zero third-party serde crates. |
 | **2A** | Path case sensitivity | Hybrid prefix/server rule | ASCII case-insensitive for `\` mount prefixes and `A:`–`Z:` roots; target server controls case below mount point. |
-| **3A** | Config file format | TOML in Ring 3 only | `C:\cfg\*.toml` and `C:\cfg\mounts` parsed strictly by `sm.exe`. Kernel and bootloader **never** parse TOML. |
+| **3A** | Config file format | TOML in Ring 3 only | `\cfg\*.toml` and `\cfg\mounts` parsed strictly by `sm.exe`. Kernel and bootloader **never** parse TOML. |
 | **4A** | Page-cache coherency | Two-phase | Phase 1 (M1): FS servers own cache; sections use eager `Tread` COW (**13A**). Reserve `BackingPager` hook for Phase 2. |
 | **5A** | Concurrency model | Single-core bring-up, SMP-ready | One CPU executes in M1; use `PerCpu` structs, `Irql` tokens, and global lock-rank table from Day 1. |
 | **6A** | Async multiplexing | Tagged `doskrnl-msg` + completion ring | Concurrent requests with `tag: u16`, `DosFlush(old_tag)` cancellation, and `DosWaitMany` returning 32-byte `DosCompletion`s. |
@@ -126,7 +127,7 @@ All choices below are final. Do not re-open or introduce conflicting designs.
 | **30B** | `BootInfo` / `MTDB` crate | New `base/bootabi` (`base-bootabi`) crate | Shared solely by `boot/` and `doskrnl/hal/*`; keeps UEFI structs out of `base-abi`. |
 | **31A** | `aarch64` UART & VirtIO transport | `#![forbid(unsafe_code)]` `base-rtl::fdt`; PCI + MMIO VirtIO | Reused by `bootaa64.efi` and `doskrnl-hal-fw-dt`; no hardcoded board addresses. |
 | **32A** | Ring 3 DMA without IOMMU | `DOS_CAP_HW_ACCESS` direct-DMA mode (M2) | Explicitly non-DMA-isolated without IOMMU; upgrades to IOMMU domains in M3. |
-| **33A** | Naming, layout & doc alignment | `sys-*.sys` / `udrv-*.exe`, `C:\sys\` vs `C:\bin\`, drop `base-ring -> base-abi` | `sm.exe` skips `boot = true` in `drivers.toml`; standardizes all 5 companion specs. |
+| **33A** | Naming, layout & doc alignment | `sys-*.sys` / `udrv-*.exe`, `C:\DOS\Programs\` for OS executables (`fsdir-design.md`), drop `base-ring -> base-abi` | `sm.exe` skips `boot = true` in `drivers.toml`; standardizes all 5 companion specs. |
 
 ---
 
@@ -138,8 +139,8 @@ Do **not** confuse MT-DOS concepts with classic Windows NT 5.0 (2000), Unix/POSI
 | :--- | :--- | :--- |
 | **`doskrnl.exe`** | The ELF64 kernel binary built from `doskrnl/ex` (`MT_KIND_KRNL`). | Not a PE32+ file, not `ntoskrnl.exe`, not launchable via `DosCreateProcess`. |
 | **`dos.dll`** | Sole Ring 3 runtime ELF64 shared library (`dos.h` + `Ldr*` + heap/CRT). | Not `ntdll.dll`, not paired with `kernel32.dll`/`msvcrt.dll`. |
-| **`sm.exe`** | Session Manager & supervisor in `C:\sys\sm.exe` (first Ring 3 process; parses `C:\cfg\*`, spawns non-boot drivers, mounts secondary volumes, launches `cmd.exe`). | Not `smss.exe` + `services.exe` + `winlogon.exe` split across 3 daemons. |
-| **`cmd.exe`** | Native MT-DOS CLI shell in `C:\sys\cmd.exe` (uses `DosPipe` + `DosWaitProcess`). | Not a Win32 console app hosted by `csrss.exe`. |
+| **`sm.exe`** | Session Manager & supervisor in `C:\DOS\Programs\sm.exe` (first Ring 3 process; parses `\cfg\*`, spawns non-boot drivers, mounts secondary volumes, launches `cmd.exe`). | Not `smss.exe` + `services.exe` + `winlogon.exe` split across 3 daemons. |
+| **`cmd.exe`** | Native MT-DOS CLI shell in `C:\DOS\Programs\cmd.exe` (uses `DosPipe` + `DosWaitProcess`). | Not a Win32 console app hosted by `csrss.exe`. |
 | **`DosFid` (`fid`)** | Per-process `u32` handle referencing `(ChannelId, server_fid, Qid, offset, mode)` in `ProcessIoState`. | Not a typed NT kernel object pointer (`FILE_OBJECT`, `KEY_BODY`, `EVENT`). |
 | **`base-proto` Server** | Any Ring 0 crate, `sys-*.sys`, or Ring 3 `udrv-*.exe` implementing `Server` (or speaking `base-proto` over a posted pipe). | Not an NT WDM driver using IRPs and `IO_STACK_LOCATION`. |
 | **`sys-*.sys`** | Dynamically loadable **Ring 0** ELF64 driver (`ET_DYN`, `MT_KIND_SYS`, `HostApi`/`DriverVtable`). | Not a PE32+ file importing `ntoskrnl.exe` symbols. |
@@ -232,12 +233,12 @@ drv/                            # EXCLUDED out-of-tree workspace
     bus/xhci/
 
 usr/                            # User-space system executables -> *.exe
-  sm/         (sm.exe)          # M1 -> C:\sys\sm.exe
-  cmd/        (cmd.exe)         # M1 -> C:\sys\cmd.exe
+  sm/         (sm.exe)          # M1 -> C:\DOS\Programs\sm.exe
+  cmd/        (cmd.exe)         # M1 -> C:\DOS\Programs\cmd.exe
   wm/         (wm.exe)          # M3: Plan 9 rio-style window manager
   dns/        (dns.exe)         # M2+: \net\cs resolver
   tls/        (tls.exe)         # M2+: TLS proxy over \net\tcp\<id>\data
-  util/{dir,type,copy,mount,bind,ps,ns,drvctl,fmt,chk}/ # -> C:\bin\util-*.exe
+  util/{dir,type,copy,mount,bind,ps,ns,drvctl,fmt,chk}/ # -> C:\DOS\Programs\util-*.exe
 
 cfg/                            # Default configs: drivers.toml, net.toml, mounts, hosts
 tgt/                            # amd64-unknown-mtdos.json, aarch64-unknown-mtdos.json, {krnl,dll,exe,sys}.ld
@@ -246,15 +247,19 @@ xtask/                          # Host build/validation CLI (runs with host std)
 
 ### 5.2 Canonical On-Disk Directory Layout (`C:\`)
 
+Specified in full by `fsdir-design.md`.
+
 | Path | Contents |
 | :--- | :--- |
-| `C:\sys\` | Core OS user executables (`sm.exe`, `cmd.exe`) |
-| `C:\bin\` | Standalone CLI utilities (`util-*.exe`) |
-| `C:\lib\` | Shared runtime & libraries (`dos.dll`, future `*.dll`), bound to `\lib\` |
-| `C:\drv\` | Loadable drivers (`sys-*.sys`, `udrv-*.exe`) |
-| `C:\cfg\` | Ring 3 configuration files (`drivers.toml`, `mounts`, `net.toml`, `hosts`) |
 | `C:\EFI\BOOT\` | UEFI bootloaders (`BOOTX64.EFI`, `BOOTAA64.EFI`) — shared GPT FAT32 partition (**23B**) |
-| `C:\MT-DOS\` | `doskrnl.exe` and `boot.bnd` (`MTDB` RAM boot bundle) |
+| `C:\DOS\` | `doskrnl.exe` and `boot.bnd` (`MTDB` RAM boot bundle) |
+| `C:\DOS\Programs\` | Core OS executables (`sm.exe`, `cmd.exe`, `util-*.exe`), bound to `\bin\` |
+| `C:\DOS\Library\` | Shared runtime & libraries (`dos.dll`, base `*.dll`), bound to `\lib\` |
+| `C:\DOS\Drivers\` | Loadable drivers (`sys-*.sys`, `udrv-*.exe`), bound to `\drv\` |
+| `C:\DOS\Config\` | Default Ring 3 configuration (`drivers.toml`, `mounts`, `net.toml`, `hosts`), bound to `\cfg\` |
+| `C:\Programs\` | Third-party applications, one folder each |
+| `C:\ProgramData\` | `Config\`, `Drivers\`, `Library\`: local overrides bound before the `C:\DOS\` defaults |
+| `C:\Home\` | Single-user personal files (`Documents\`, `Music\`) |
 
 ### 5.3 System-Wide Acyclic Crate Dependency Matrix
 
@@ -702,33 +707,33 @@ See `dosdll-design.md` §4.3 for full bootstrap invariants (no GOT/static-pointe
 
 ## 11. User-Space Architecture (`usr/*`)
 
-### 11.1 `sm.exe`, `C:\cfg\drivers.toml` & `C:\cfg\mounts` (3A / 22B / 33A)
+### 11.1 `sm.exe`, `\cfg\drivers.toml` & `\cfg\mounts` (3A / 22B / 33A)
 
-`sm.exe` (`C:\sys\sm.exe`, `#![no_std]` + `sdk-std`, `#![forbid(unsafe_code)]`) is the first Ring 3 process and sole configuration parser (TOML is parsed strictly in Ring 3):
+`sm.exe` (`C:\DOS\Programs\sm.exe`, `#![no_std]` + `sdk-std`, `#![forbid(unsafe_code)]`) is the first Ring 3 process and sole configuration parser (TOML is parsed strictly in Ring 3):
 
 ```toml
 [driver.virtio_blk]
-path = "C:\\drv\\sys-virtio-blk.sys"
+path = "\\drv\\sys-virtio-blk.sys"
 ring = "kernel"
 match = { pci_class = "01:00:00" }
 srv = "blk0"
 boot = true
 
 [driver.fat_boot]
-path = "C:\\drv\\sys-fat.sys"
+path = "\\drv\\sys-fat.sys"
 ring = "kernel"
 srv = "fat0"
 boot = true
 
 [driver.ps2kbd]
-path = "C:\\drv\\sys-ps2kbd.sys"
+path = "\\drv\\sys-ps2kbd.sys"
 ring = "kernel"
 arch = "amd64"
 srv = "kbd0"
 boot = false
 
 [driver.usb_xhci]
-path = "C:\\drv\\udrv-xhci.exe"
+path = "\\drv\\udrv-xhci.exe"
 ring = "user"
 match = { pci_class = "0C:03:30" }
 resources = ["pci_bar0", "irq", "dma_window"]
@@ -736,19 +741,19 @@ srv = "usb0"
 boot = false
 ```
 
-`C:\cfg\mounts` uses simple line-based entries (`<drive_or_prefix> <srv_name> <mode> [attach_args]`, `#` comments, blank lines ignored), e.g.:
+`\cfg\mounts` uses simple line-based entries (`<drive_or_prefix> <srv_name> <mode> [attach_args]`, `#` comments, blank lines ignored), e.g.:
 ```text
 # Mount secondary FAT32 volume on D:\
 D:\ fat1 replace part=1
 ```
 
-After kernel Phase 1 hands off to `C:\sys\sm.exe`:
-1. Parses `C:\cfg\drivers.toml`, `C:\cfg\mounts`, and (when networking is enabled) `C:\cfg\net.toml`.
+After kernel Phase 1 hands off to `C:\DOS\Programs\sm.exe`:
+1. Binds `C:\DOS\Config\` and `C:\ProgramData\Config\` (`DOS_BIND_BEFORE | DOS_BIND_CREATE`) onto `\cfg\`, likewise `\drv\`, and `C:\DOS\Programs\` onto `\bin\`, then parses `\cfg\drivers.toml`, `\cfg\mounts`, and (when networking is enabled) `\cfg\net.toml`.
 2. **Skips** `boot = true` entries (already loaded by Phase 1 from `boot.bnd`) and entries whose optional `arch` does not match the running architecture (**33A**).
 3. Loads non-boot `sys-*.sys` drivers (such as `sys-ps2kbd.sys` on `amd64`, **22B**) by opening their read-only `DosFid` and calling `DosLoadDriver(sys_fid, cfg, ports, &mut id)` (`ports`: the little-endian `u16` I/O ports from the entry's `ports = [...]`, e.g. `0x60`/`0x64`). If `sys-ps2kbd.sys` returns `DOS_ERR_NOT_FOUND`/`DOS_ERR_UNSUPPORTED` on headless hardware, log and continue.
 4. Spawns Ring 3 `udrv-*.exe` drivers (M2+) with `DOS_NS_CLEAN` namespaces and tight `cap_mask` (only `DOS_CAP_HW_ACCESS` when explicitly required, **16A** / **32A**).
-5. Mounts secondary volumes (`D:\`, `E:\`) from `C:\cfg\mounts` and restarts crashed Ring 3 servers.
-6. Launches `C:\sys\cmd.exe` and waits via `DosWaitProcess`.
+5. Mounts secondary volumes (`D:\`, `E:\`) from `\cfg\mounts` and restarts crashed Ring 3 servers.
+6. Launches `C:\DOS\Programs\cmd.exe` and waits via `DosWaitProcess`.
 
 ### 11.2 `cmd.exe` & M1 Utilities (`usr/cmd`)
 

@@ -166,7 +166,7 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
     fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let dd = drv.join("target/amd64-unknown-mtdos/debug");
     // sys-test.sys and sys-ps2kbd.sys are for test-qemu's checks, not
-    // boot-critical; sm.exe will load sys-ps2kbd.sys from C:\drv\.
+    // boot-critical; sm.exe will load sys-ps2kbd.sys from \drv\.
     let bnd = pack(&[
         ("sys-virtio-blk.sys", read(&dd.join("libsys_virtio_blk.so"))?, MTDB_FLAG_BOOT_CRITICAL),
         ("sys-fat.sys", read(&dd.join("libsys_fat.so"))?, MTDB_FLAG_BOOT_CRITICAL),
@@ -183,13 +183,13 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
     let kib = PART_KIB.to_string();
     run(Command::new("mkfs.fat").args(["-F", "32", "-s", "1", "-n", "MTDOS", "-C"]).arg(&part).arg(&kib).stdout(Stdio::null()))?;
     let img = |s: &str| format!("::{s}");
-    run(Command::new("mmd").arg("-i").arg(&part).args([img("/EFI"), img("/EFI/BOOT"), img("/MT-DOS"), img("/drv")]))?;
+    run(Command::new("mmd").arg("-i").arg(&part).args(DIRS.map(img)))?;
     let copies = [
         (root.join("target/x86_64-unknown-uefi/debug/boot-efi.efi"), "/EFI/BOOT/BOOTX64.EFI"),
-        (root.join("target/amd64-unknown-mtdos/debug/doskrnl"), "/MT-DOS/doskrnl.exe"),
-        (bnd_path, "/MT-DOS/boot.bnd"),
+        (root.join("target/amd64-unknown-mtdos/debug/doskrnl"), "/DOS/doskrnl.exe"),
+        (bnd_path, "/DOS/boot.bnd"),
         (readme, "/README.TXT"),
-        (dd.join("libsys_ps2kbd.so"), "/drv/sys-ps2kbd.sys"),
+        (dd.join("libsys_ps2kbd.so"), "/DOS/Drivers/sys-ps2kbd.sys"),
     ];
     for (src, dst) in copies {
         run(Command::new("mcopy").arg("-o").arg("-i").arg(&part).arg(src).arg(img(dst)))?;
@@ -202,6 +202,24 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
 }
 
 const MTDB_FLAG_BOOT_CRITICAL: u32 = 1;
+// Parents before children: mmd does not make them.
+const DIRS: [&str; 15] = [
+    "/EFI",
+    "/EFI/BOOT",
+    "/DOS",
+    "/DOS/Programs",
+    "/DOS/Library",
+    "/DOS/Drivers",
+    "/DOS/Config",
+    "/Programs",
+    "/ProgramData",
+    "/ProgramData/Config",
+    "/ProgramData/Drivers",
+    "/ProgramData/Library",
+    "/Home",
+    "/Home/Documents",
+    "/Home/Music",
+];
 // C:\README.TXT; doskrnl-ex's checks read it back.
 const README: &str = "Welcome to MT-DOS.\n";
 
@@ -243,7 +261,7 @@ const EXPECT: [&str; 33] = [
     "kbd: ready",
     "drv: ps2kbd ok",
     "sys-virtio-blk: blk0: ",
-    "boot: C:\\lib\\dos.dll: error 2",
+    "boot: C:\\DOS\\Library\\dos.dll: error 2",
 ];
 
 pub fn test_qemu(root: &Path) -> Result<(), String> {
