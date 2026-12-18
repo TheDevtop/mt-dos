@@ -1,7 +1,7 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! doskrnl.exe. Until the kernel proper exists (Slice 4) this is a stub
-//! that proves the boot hand-off and exercises the amd64 HAL.
+//! doskrnl.exe, the composition root: wires the HAL, cores and servers
+//! together and boots (amd64; aarch64 is compile-checked only).
 
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -12,7 +12,9 @@
 extern crate alloc;
 
 #[cfg(target_arch = "x86_64")]
-mod stub;
+mod boot;
+#[cfg(target_arch = "x86_64")]
+mod check;
 #[cfg(target_arch = "x86_64")]
 mod syscall;
 
@@ -38,7 +40,7 @@ static NOTE: MtNote = MtNote { namesz: 7, descsz: 8, kind: MT_KIND_KRNL, name: *
 #[unsafe(no_mangle)]
 extern "C" fn _start(info: &'static BootInfo) -> ! {
     #[cfg(target_arch = "x86_64")]
-    stub::run(info);
+    boot::run(info);
     #[cfg(not(target_arch = "x86_64"))]
     let _ = info;
     halt()
@@ -56,7 +58,7 @@ fn halt() -> ! {
 #[panic_handler]
 fn panic(p: &core::panic::PanicInfo) -> ! {
     #[cfg(target_arch = "x86_64")]
-    stub::panic(p);
+    boot::panic(p);
     #[cfg(not(target_arch = "x86_64"))]
     let _ = p;
     halt()

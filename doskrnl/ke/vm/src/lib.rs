@@ -84,12 +84,23 @@ pub unsafe fn init(map: &[BootMemoryRegion], root: PhysAddr) -> Result<(), DosSt
     // SAFETY: root is the running root and nothing runs below (caller).
     unsafe { c.init_kernel_space(root, &mut || zeroed(&mut f))? };
     c.flush_tlb_all();
-    // The trampoline is gone, so the loader's memory is free to reuse.
-    for r in map.iter().filter(|r| r.kind == BootMemoryKind::BootReclaimable as u32) {
+    *VM.lock() = Some(Vm { frames: f, root });
+    // SAFETY: the trampoline is gone, so nothing uses the loader's memory.
+    unsafe { reclaim(map, BootMemoryKind::BootReclaimable) };
+    Ok(())
+}
+
+/// Frees every region of kind in the boot memory map: BootBundle once
+/// Phase 1 is done with boot.bnd.
+///
+/// # Safety
+/// After init. Nothing may use the memory of those regions again.
+pub unsafe fn reclaim(map: &[BootMemoryRegion], kind: BootMemoryKind) {
+    let mut vm = VM.lock();
+    let f = &mut vm.as_mut().expect("vm: reclaim before init").frames;
+    for r in map.iter().filter(|r| r.kind == kind as u32) {
         f.release(r.phys_start, r.page_count);
     }
-    *VM.lock() = Some(Vm { frames: f, root });
-    Ok(())
 }
 
 pub fn free_pages() -> usize {

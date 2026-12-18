@@ -22,6 +22,8 @@ memory and implements `GlobalAlloc`.
   owner may use it through that address.
 - **Trampoline:** the lower half is cleared (and the TLB flushed) before
   `BootReclaimable` memory is released, since it holds the loader's code.
+- **Boot bundle:** `reclaim` of `BootBundle` comes after Phase 1; the
+  loaded drivers' images are copies, so nothing points into it.
 - **Heap:** a pool block of class c is `16 << c` bytes, aligned to its size
   inside a page-aligned page; free blocks hold only their next link. Page
   runs are freed with the layout they were allocated with.

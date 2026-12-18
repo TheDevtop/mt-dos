@@ -1,7 +1,8 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! amd64 hand-off checks and Phase 0 bring-up of the memory and executive
-//! cores, reported over the early console for test-qemu.
+//! Self-checks of every layer, run before Phase 1 loads the boot drivers;
+//! test-qemu waits for the line each one prints when it passes. They work
+//! in namespaces of their own, copied from the kernel's.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -11,90 +12,25 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::arch::global_asm;
-use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::fmt::Write;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use base_abi::{
     DOS_BIND_REPLACE, DOS_CAP_ALL, DOS_ERR_ACCESS, DOS_ERR_BAD_FORMAT, DOS_ERR_BROKEN_PIPE, DOS_ERR_BUSY,
-    DOS_ERR_NOT_FOUND, DOS_ERR_UNLOADING, DOS_ERR_UNSUPPORTED,
-    DOS_INVALID_FID, DOS_NS_SHARE, DOS_OK, DOS_OP_READ, DOS_WAIT_PRIVATE, DosCompletion, DosStatus, MT_KIND_DLL,
-    MT_KIND_EXE,
+    DOS_ERR_NOT_FOUND, DOS_ERR_UNLOADING, DOS_ERR_UNSUPPORTED, DOS_INVALID_FID, DOS_NS_COPY, DOS_NS_SHARE, DOS_OK,
+    DOS_OP_READ, DOS_WAIT_PRIVATE, DosCompletion, DosStatus, MT_KIND_DLL, MT_KIND_EXE,
 };
-use base_bootabi::{BOOT_ABI_VERSION, BootInfo, BootMemoryKind, BootMemoryRegion, Bundle, HHDM_BASE, KERNEL_VIRT_BASE, MMIO_BASE};
+use base_bootabi::{BootInfo, Bundle, HHDM_BASE, KERNEL_VIRT_BASE, MMIO_BASE};
 use base_proto::{ClientId, OREAD, ORDWR, QID_DIR, QID_FILE, Qid, ReqCtx, Server, Stat, WalkResult};
-use doskrnl_hal_core::{EarlyConsole, HalCpuCore, Irql, PhysAddr, VirtAddr, set_cpu};
-use doskrnl_hal_cpu_amd64::{self as hal, CPU, SyscallFrame, TrapFrame, paging};
-use doskrnl_hal_plat_vm::{Console, Uart16550};
+use doskrnl_hal_core::{HalCpuCore, PhysAddr, VirtAddr};
+use doskrnl_hal_cpu_amd64::{self as hal, CPU, paging};
 use doskrnl_ke_ts as ts;
 use doskrnl_ke_vm as vm;
 use doskrnl_msg::{self as msg, ChannelId, Endpoint, KERNEL, Served};
 use doskrnl_ns::{DosFid, Namespace};
 use doskrnl_ps::{self as ps, Process, Startup};
 
-use crate::syscall;
-
-struct Out<'a>(&'a dyn EarlyConsole);
-
-impl Write for Out<'_> {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        self.0.write(s.as_bytes());
-        Ok(())
-    }
-}
-
-static UART_PORT: AtomicU64 = AtomicU64::new(0);
-static CPU_REF: &dyn HalCpuCore = &CPU;
-static SYSCALLS: &dyn ts::SyscallHandler = &crate::syscall::Handler;
-
-fn uart() -> Uart16550 {
-    Uart16550::new(&CPU, UART_PORT.load(Ordering::Relaxed) as u16)
-}
-
-pub fn panic(p: &core::panic::PanicInfo) {
-    // SAFETY: never lowered: the kernel stops here, and High keeps the
-    // timer from running other threads meanwhile.
-    unsafe { CPU.raise_irql(Irql::High) };
-    let u = uart();
-    let _ = match p.location() {
-        Some(l) => writeln!(Out(&u), "panic: {} at {}:{}", p.message(), l.file(), l.line()),
-        None => writeln!(Out(&u), "panic: {}", p.message()),
-    };
-}
-
-fn on_trap(f: &mut TrapFrame) {
-    let cr2 = hal::read_cr2();
-    // A fault in Ring 3 ends the process, not the kernel.
-    if f.cs & 3 != 0 && ps::current().is_some() {
-        ps::exit_process(-1);
-    }
-    if f.cs & 3 == 0 {
-        if f.vector == 14 {
-            vm::page_fault(VirtAddr(cr2 as usize));
-        }
-        // An overflow faults again pushing the #PF frame, so it arrives
-        // as a double fault with CR2 in the guard.
-        if f.vector == 8 && vm::in_stack_guard(VirtAddr(cr2 as usize)) {
-            panic!("kernel stack overflow at {cr2:#x}");
-        }
-    }
-    let _ = writeln!(Out(&uart()), "trap {} err {:#x} rip {:#x} cr2 {:#x}", f.vector, f.error, f.rip, cr2);
-    crate::halt()
-}
-
-fn on_irq(v: u8, from_user: bool) {
-    match v {
-        hal::VEC_TIMER => ts::clock(),
-        hal::VEC_DISPATCH => ts::dispatch(),
-        _ => {}
-    }
-    if from_user {
-        ps::exit_if_killed();
-    }
-}
-
-fn on_syscall(f: &mut SyscallFrame) {
-    f.rax = ts::syscall(f.rax as u32, [f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9]) as u64;
-}
+use crate::{boot, syscall};
 
 #[repr(C, align(4096))]
 struct Page([u8; 4096]);
@@ -585,87 +521,6 @@ fn user_process() -> Result<i32, DosStatus> {
     ps::wait_process(&child, 5_000_000_000)
 }
 
-// Phase 1's built-in servers (doskrnl-design.md §8), mounted in the
-// kernel's namespace.
-fn servers() -> Result<Namespace, DosStatus> {
-    let srv = msg::open_channel(doskrnl_sv_srv::endpoint())?;
-    let pipe = msg::open_channel(doskrnl_sv_pipe::endpoint())?;
-    syscall::SRV.store(srv.0, Ordering::Release);
-    syscall::PIPE.store(pipe.0, Ordering::Release);
-    let mut ns = Namespace::new(KERNEL);
-    ns.mount(srv, "\\srv", DOS_BIND_REPLACE, b"")?;
-    ns.mount(pipe, "\\pipe", DOS_BIND_REPLACE, b"")?;
-    let others = [
-        ("\\proc", doskrnl_sv_proc::endpoint()),
-        ("\\env", doskrnl_sv_env::endpoint()),
-        ("\\vol", doskrnl_sv_vol::endpoint()),
-        ("\\dev", doskrnl_sv_dev::endpoint()),
-        ("\\net", doskrnl_sv_net::endpoint()),
-        ("\\dev\\kdrv", doskrnl_drv::kdrv_endpoint()),
-    ];
-    for (path, ep) in others {
-        ns.mount(msg::open_channel(ep)?, path, DOS_BIND_REPLACE, b"")?;
-    }
-    Ok(ns)
-}
-
-// \env\ follows processes: a child gets a copy of its parent's.
-struct Hooks;
-
-impl ps::ProcessHook for Hooks {
-    fn spawned(&self, parent: ClientId, child: ClientId) {
-        doskrnl_sv_env::fork(parent, child);
-    }
-    fn exited(&self, client: ClientId) {
-        doskrnl_sv_env::free(client);
-    }
-}
-
-static HOOKS: Hooks = Hooks;
-
-// Drivers publish their endpoints in \srv\.
-struct Publisher;
-
-impl doskrnl_drv::EndpointPublisher for Publisher {
-    fn publish(&self, name: &str, chan: ChannelId) -> Result<(), DosStatus> {
-        doskrnl_sv_srv::publish(name, chan)
-    }
-    fn lookup(&self, name: &str) -> Option<ChannelId> {
-        doskrnl_sv_srv::lookup(name)
-    }
-    fn delist(&self, name: &str) {
-        doskrnl_sv_srv::delist(name)
-    }
-}
-
-static PUBLISHER: Publisher = Publisher;
-
-fn drv_log(name: &str, text: &str) {
-    let _ = writeln!(Out(&uart()), "{name}: {text}");
-}
-
-// Every tick: COM1, which has no interrupt routed, for \dev\cons, and
-// the TCP/IP stack's timers.
-fn poller(_: usize) {
-    let u = uart();
-    loop {
-        let mut b = [0u8; 64];
-        let mut n = 0;
-        while n < b.len() {
-            let Some(c) = u.try_read_byte() else {
-                break;
-            };
-            b[n] = c;
-            n += 1;
-        }
-        if n > 0 {
-            doskrnl_sv_dev::input(&b[..n]);
-        }
-        doskrnl_sv_net::tick();
-        ts::sleep(10_000_000);
-    }
-}
-
 fn read_file(n: &mut Namespace, path: &str) -> Result<Vec<u8>, DosStatus> {
     let (f, _) = n.walk(path)?;
     let r = n.open(f, OREAD).and_then(|_| n.read(f, 0, 512));
@@ -694,7 +549,7 @@ fn read_later(n: &Namespace, fid: DosFid, poke: impl FnOnce()) -> Result<Vec<u8>
 }
 
 fn dev_ok(boot: &Namespace) -> Result<bool, DosStatus> {
-    let mut n = boot.child(ClientId(5), DOS_NS_SHARE)?;
+    let mut n = boot.child(ClientId(5), DOS_NS_COPY)?;
     let zero = read_file(&mut n, "\\dev\\zero")? == [0; 512];
     let null = read_file(&mut n, "\\dev\\null")?.is_empty();
     let (c, _) = n.walk("\\dev\\cons")?;
@@ -704,7 +559,7 @@ fn dev_ok(boot: &Namespace) -> Result<bool, DosStatus> {
 }
 
 fn pipe_ok(boot: &Namespace) -> Result<bool, DosStatus> {
-    let mut n = boot.child(ClientId(6), DOS_NS_SHARE)?;
+    let mut n = boot.child(ClientId(6), DOS_NS_COPY)?;
     let (a, b) = syscall::pipe(&mut n)?;
     n.write(a, 0, b"ping")?;
     let ping = n.read(b, 0, 64)? == b"ping";
@@ -747,9 +602,9 @@ fn post_worker(_: usize) {
 }
 
 fn post_ok(boot: &Namespace) -> Result<bool, DosStatus> {
-    let mut n = boot.child(ClientId(7), DOS_NS_SHARE)?;
+    let mut n = boot.child(ClientId(7), DOS_NS_COPY)?;
     let (a, b) = syscall::pipe(&mut n)?;
-    let mut w = boot.child(ClientId(8), DOS_NS_SHARE)?;
+    let mut w = boot.child(ClientId(8), DOS_NS_COPY)?;
     let wa = w.adopt(&n, a)?;
     n.clunk(a)?;
     *WORKER.lock() = Some((w, wa));
@@ -764,12 +619,12 @@ fn post_ok(boot: &Namespace) -> Result<bool, DosStatus> {
 }
 
 fn env_vol_ok(boot: &Namespace) -> Result<bool, DosStatus> {
-    let mut n = boot.child(ClientId(9), DOS_NS_SHARE)?;
+    let mut n = boot.child(ClientId(9), DOS_NS_COPY)?;
     let (d, _) = n.walk("\\env")?;
     let (f, _, _) = n.create(d, "path", ORDWR, QID_FILE)?;
     n.write(f, 0, b"C:\\bin")?;
     doskrnl_sv_env::fork(ClientId(9), ClientId(10));
-    let mut m = boot.child(ClientId(10), DOS_NS_SHARE)?;
+    let mut m = boot.child(ClientId(10), DOS_NS_COPY)?;
     let env = read_file(&mut m, "\\env\\path")? == b"C:\\bin";
     let c = msg::open_channel(Arc::new(Served::new(OneFile::new("README.TXT", HELLO))))?;
     m.mount(c, "C:\\", DOS_BIND_REPLACE, b"")?;
@@ -787,7 +642,7 @@ fn open_rw(n: &mut Namespace, path: &str) -> Result<(DosFid, String), DosStatus>
 
 // A TCP connection over loopback, set up and used the Plan 9 way.
 fn net_ok(boot: &Namespace) -> Result<bool, DosStatus> {
-    let mut n = boot.child(ClientId(13), DOS_NS_SHARE)?;
+    let mut n = boot.child(ClientId(13), DOS_NS_COPY)?;
     let (a, an) = open_rw(&mut n, "\\net\\tcp\\clone")?;
     n.write(a, 0, b"announce *!7")?;
     let (c, cn) = open_rw(&mut n, "\\net\\tcp\\clone")?;
@@ -808,12 +663,11 @@ fn net_ok(boot: &Namespace) -> Result<bool, DosStatus> {
 // sys-test.sys from the boot bundle: loaded, read through \srv\test,
 // refused unload while mounted, forced out, gone.
 fn drv_ok(boot: &Namespace, info: &BootInfo) -> Result<bool, DosStatus> {
-    // SAFETY: the bootloader put the bundle in RAM, which the HHDM maps;
-    // nothing reclaims it yet.
-    let b = unsafe { core::slice::from_raw_parts((HHDM_BASE + info.boot_bundle_phys) as *const u8, info.boot_bundle_len as usize) };
+    // SAFETY: the checks run before Phase 1 reclaims the bundle.
+    let b = unsafe { boot::bundle(info) };
     let e = Bundle::parse(b).map_err(|_| DOS_ERR_BAD_FORMAT)?.find("sys-test.sys").ok_or(DOS_ERR_NOT_FOUND)?;
     let id = doskrnl_drv::load(e.data, b"", &[])?;
-    let mut n = boot.child(ClientId(14), DOS_NS_SHARE)?;
+    let mut n = boot.child(ClientId(14), DOS_NS_COPY)?;
     let listed = read_file(&mut n, "\\dev\\kdrv\\ctl")? == format!("{id} sys-test running\n").as_bytes();
     let (s, _) = n.walk("\\srv\\test")?;
     let r = syscall::mount(&mut n, s, "\\tdrv", DOS_BIND_REPLACE, b"");
@@ -837,8 +691,8 @@ fn drv_ok(boot: &Namespace, info: &BootInfo) -> Result<bool, DosStatus> {
 }
 
 fn proc_ok(boot: &Namespace) -> Result<bool, DosStatus> {
-    let child = spawn_test(boot.child(ClientId(11), DOS_NS_SHARE)?, &["test", "spin"])?;
-    let mut n = boot.child(ClientId(12), DOS_NS_SHARE)?;
+    let child = spawn_test(boot.child(ClientId(11), DOS_NS_COPY)?, &["test", "spin"])?;
+    let mut n = boot.child(ClientId(12), DOS_NS_COPY)?;
     let dir = format!("\\proc\\{}\\", child.pid);
     let status = read_file(&mut n, &format!("{dir}status"))?;
     let mem = read_file(&mut n, &format!("{dir}mem"))?;
@@ -851,67 +705,18 @@ fn proc_ok(boot: &Namespace) -> Result<bool, DosStatus> {
     Ok(status == format!("{} 0 test running 1\n", child.pid).as_bytes() && mapped.is_some_and(|m| m > 0) && code == -1)
 }
 
-pub fn run(info: &'static BootInfo) {
-    UART_PORT.store(info.early_uart_phys, Ordering::Relaxed);
-    set_cpu(&CPU_REF);
-    // SAFETY: info came from the bootloader.
-    let Some(con) = (unsafe { Console::from_boot(info, &CPU) }) else {
-        return;
-    };
-    let mut o = Out(con.get());
-    if info.abi_version != BOOT_ABI_VERSION || info.struct_size as usize != size_of::<BootInfo>() || info.hhdm_offset != HHDM_BASE {
-        let _ = writeln!(o, "doskrnl: bad BootInfo");
-        return;
-    }
-    let _ = writeln!(o, "doskrnl ok");
-
-    hal::set_trap_handler(on_trap);
-    // SAFETY: first thing on the boot CPU, interrupts off, boot stack live.
-    unsafe { hal::init() };
-    let _ = writeln!(o, "hal: gdt idt ok");
-
+/// Runs every check, printing a line for each that passes. boot is the
+/// kernel's namespace with Phase 1's servers mounted.
+pub fn run(o: &mut impl Write, boot: &Namespace, info: &BootInfo, ioapic: Option<u32>) {
     let mut buf = [0u8; 8];
     let low = hal::copy_from_user(&mut buf, VirtAddr(0x1000));
     let high = hal::copy_from_user(&mut buf, VirtAddr(KERNEL_VIRT_BASE as usize));
     if low == Err(DOS_ERR_ACCESS) && high == Err(DOS_ERR_ACCESS) {
         let _ = writeln!(o, "hal: user copy fixup ok");
     }
-
     if paging_ok(info) {
         let _ = writeln!(o, "hal: paging ok");
     }
-
-    // SAFETY: the bootloader maps all firmware RAM, which holds the ACPI
-    // tables, in the HHDM.
-    let ioapic = match unsafe { doskrnl_hal_fw_acpi::find_madt_hhdm(info.acpi_rsdp_phys, info.hhdm_offset) } {
-        Ok(m) => {
-            let r = m.isa_irq_route(1).unwrap();
-            let _ = writeln!(o, "acpi: {} ioapic, isa irq1 -> gsi {}", m.nioapic, r.gsi);
-            (m.nioapic > 0).then_some(m.ioapics[0].addr)
-        }
-        Err(e) => {
-            let _ = writeln!(o, "acpi: error {e}");
-            None
-        }
-    };
-
-    // SAFETY: mem_map_ptr is an HHDM pointer to mem_map_len regions.
-    let map = unsafe { core::slice::from_raw_parts(info.mem_map_ptr as *const BootMemoryRegion, info.mem_map_len as usize) };
-    let usable: u64 = map.iter().filter(|r| r.kind == BootMemoryKind::Usable as u32).map(|r| r.page_count).sum();
-    let _ = writeln!(o, "mem: {} regions, {} MiB usable", map.len(), usable / 256);
-
-    // Phase 0: memory core, then executive core (doskrnl-design.md §8).
-    // SAFETY: once, on the boot CPU; CR3 is the running root and only the
-    // trampoline lives in the lower half.
-    if let Err(e) = unsafe { vm::init(map, PhysAddr(hal::read_cr3() & !0xFFF)) } {
-        let _ = writeln!(o, "vm: error {e}");
-        return;
-    }
-    // From here on the console lives as long as the kernel: \dev\cons
-    // writes to it.
-    let con: &'static Console = Box::leak(Box::new(con));
-    let mut o = Out(con.get());
-    let _ = writeln!(o, "vm: {} MiB free", vm::free_pages() / 256);
     if heap_ok() {
         let _ = writeln!(o, "vm: heap ok");
     }
@@ -921,26 +726,6 @@ pub fn run(info: &'static BootInfo) {
     if ioapic.is_some_and(mmio_ok) {
         let _ = writeln!(o, "vm: mmio ok");
     }
-
-    if let Err(e) = ts::init() {
-        let _ = writeln!(o, "ts: error {e}");
-        return;
-    }
-    hal::set_irq_handler(on_irq);
-    hal::set_syscall_handler(on_syscall);
-    ts::set_syscall_handler(&SYSCALLS);
-    // SAFETY: once, after hal::init, interrupts still off.
-    let tsc = match unsafe { hal::init_timer() } {
-        Ok(hz) => hz,
-        Err(e) => {
-            let _ = writeln!(o, "hal: timer error {e}");
-            return;
-        }
-    };
-    // SAFETY: the IDT, IRQ handler, LAPIC and scheduler are all up.
-    unsafe { hal::enable_interrupts() };
-    let _ = writeln!(o, "ts: timer {} Hz, tsc {} MHz", hal::HZ, tsc / 1_000_000);
-
     if sleep_ok() {
         let _ = writeln!(o, "ts: sleep ok");
     }
@@ -973,20 +758,6 @@ pub fn run(info: &'static BootInfo) {
             let _ = writeln!(o, "ps: user process {r:?}");
         }
     }
-
-    doskrnl_sv_dev::set_console(con.get());
-    ps::set_process_hook(&HOOKS);
-    doskrnl_drv::init(&PUBLISHER, drv_log);
-    let boot = match servers() {
-        Ok(ns) => ns,
-        Err(e) => {
-            let _ = writeln!(o, "sv: error {e}");
-            return;
-        }
-    };
-    if ts::spawn(poller, 0).is_err() {
-        let _ = writeln!(o, "sv: no poller");
-    }
     let checks: [(&str, fn(&Namespace) -> Result<bool, DosStatus>); 6] = [
         ("dev", dev_ok),
         ("pipe", pipe_ok),
@@ -996,7 +767,7 @@ pub fn run(info: &'static BootInfo) {
         ("net", net_ok),
     ];
     for (name, f) in checks {
-        match f(&boot) {
+        match f(boot) {
             Ok(true) => {
                 let _ = writeln!(o, "sv: {name} ok");
             }
@@ -1005,7 +776,7 @@ pub fn run(info: &'static BootInfo) {
             }
         }
     }
-    match drv_ok(&boot, info) {
+    match drv_ok(boot, info) {
         Ok(true) => {
             let _ = writeln!(o, "drv: load unload ok");
         }
@@ -1013,6 +784,4 @@ pub fn run(info: &'static BootInfo) {
             let _ = writeln!(o, "drv: {r:?}");
         }
     }
-    let _ = writeln!(o, "doskrnl halted");
-    ts::exit()
 }

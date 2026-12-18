@@ -206,7 +206,7 @@ pub fn cpu() -> &'static dyn HalCpuCore;
 * Provides user page tables for `doskrnl-mm` (`new_space`, `map_user`, `unmap_user`, `free_space`) and whole frames (`alloc_frame`, `free_frame`, `frame_ptr`).
 * Allocates contiguous **DMA** buffers honoring `align`, `max_phys` (`DmaConstraints`), and cache maintenance (`clean_dcache_range` / `inv_dcache_range` for non-coherent ARM in M2, **21A**).
 * **Kernel bounce buffers** for in-flight async I/O (**17A**) are ordinary non-paged heap buffers: `doskrnl-msg` copies `Twrite` data in at submit and keeps `Rread` data until the submitting thread drains its completion, so `DosUnmapView`/`DosProtectView` during an async read/write never causes kernel use-after-unmap.
-* Handles kernel page faults; `doskrnl-ex` routes the HAL's page-fault trap to it directly (no hook). The boot-time virtual layout (`KERNEL_VIRT_BASE`, `HHDM_BASE`, `MMIO_BASE` with MMIO at `MMIO_BASE + phys`, `BOOT_STACK_TOP`) is shared with the bootloader and lives in `base-bootabi`; further kernel windows live in the HAL: the kernel-stack window (`KSTACK_BASE`) and below it the 512 GiB `sys-*.sys` driver window (`SYS_BASE`), both in `doskrnl-hal-core` and shared by both architectures at the top of `MMIO_BASE`'s range, so MMIO is limited to physical addresses below 62.5 TiB. `map_sys`/`unmap_sys` map driver pages there.
+* Handles kernel page faults; `doskrnl-ex` routes the HAL's page-fault trap to it directly (no hook). The boot-time virtual layout (`KERNEL_VIRT_BASE`, `HHDM_BASE`, `MMIO_BASE` with MMIO at `MMIO_BASE + phys`, `BOOT_STACK_TOP`) is shared with the bootloader and lives in `base-bootabi`; further kernel windows live in the HAL: the kernel-stack window (`KSTACK_BASE`) and below it the 512 GiB `sys-*.sys` driver window (`SYS_BASE`), both in `doskrnl-hal-core` and shared by both architectures at the top of `MMIO_BASE`'s range, so MMIO is limited to physical addresses below 62.5 TiB. `map_sys`/`unmap_sys` map driver pages there. `reclaim(map, kind)` frees every region of a `BootMemoryKind`: `BootReclaimable` in `init`, `BootBundle` at the end of Phase 1.
 
 ### 4.3 Scheduler, DPCs, Futexes & Async Rings (`doskrnl-ke-ts`)
 
@@ -495,11 +495,13 @@ pub type DriverEntryFn = extern "C" fn(
 3. **Phase 1 (`doskrnl-ex`):**
    * Wire `SyscallHandler`.
    * Initialize `doskrnl-drv` + built-in servers (`\proc\`, `\env\`, `\srv\`, `\vol\`, `\pipe\`, `\dev\`, `\net\`), wire `EndpointPublisher`, `ProcessHook`, mount `\dev\kdrv`, and start the poller (COM1 input, network timers).
-   * Load `sys-virtio-blk.sys` (`cfg = "transport=auto"`) and `sys-fat.sys` (`cfg = "blk=blk0;part=auto"`) from RAM `boot.bnd`.
-   * Mount `C:\` via `doskrnl-ns` (`attach_args = ""`).
+   * Run the self-checks (`doskrnl/ex/src/check.rs`, one line each for `test-qemu`) in namespaces copied from the kernel's, until user-space tests replace them.
+   * Load every boot-critical `SysDriver` entry of RAM `boot.bnd`, in bundle order; the bundle has no cfg field, so `doskrnl-ex` keeps a name -> cfg table: `sys-virtio-blk.sys` (`cfg = "transport=auto"`), `sys-fat.sys` (`cfg = "blk=blk0;part=auto"`), else empty.
+   * Mount `\srv\fat0` at `C:\` via `doskrnl-ns` (`attach_args = ""`).
    * Cache `C:\lib\dos.dll` section; bind `\lib\` -> `C:\lib\` (snapshot bind).
-   * Free RAM `BootBundle` pages back to `doskrnl-ke-vm`.
-   * Open `C:\sys\sm.exe` read-only and spawn via `DosCreateProcess` (`cap_mask = DOS_CAP_ALL`).
+   * Free RAM `BootBundle` pages back to `doskrnl-ke-vm` (`reclaim`).
+   * Open `C:\sys\sm.exe` read-only and spawn it from the kernel process via `DosCreateProcess` (`DOS_NS_COPY`, `cap_mask = DOS_CAP_ALL`, `argv = ["C:\sys\sm.exe"]`, cwd `C:\`, stdin/stdout/stderr on one `\dev\cons` fid), then wait for it.
+   * A failing step, or `sm.exe` exiting, prints `boot: <step>: <error>` (or `boot: C:\sys\sm.exe exited <code>`) and ends the boot thread; the kernel idles.
 
 ---
 

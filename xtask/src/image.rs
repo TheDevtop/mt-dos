@@ -196,20 +196,21 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
 
 const MTDB_FLAG_BOOT_CRITICAL: u32 = 1;
 
-// What the boot must print, in order.
+// What the boot must print, in order. Phase 1 stops at the first boot
+// driver until sys-virtio-blk.sys is written.
 const EXPECT: [&str; 28] = [
     "MT-DOS boot ok",
     "doskrnl ok",
     "hal: gdt idt ok",
-    "hal: user copy fixup ok",
-    "hal: paging ok",
     "acpi: ",
     "mem: ",
     "vm: ",
+    "ts: timer ",
+    "hal: user copy fixup ok",
+    "hal: paging ok",
     "vm: heap ok",
     "vm: dma ok",
     "vm: mmio ok",
-    "ts: timer ",
     "ts: sleep ok",
     "ts: preempt futex ok",
     "ts: dpc ok",
@@ -225,7 +226,7 @@ const EXPECT: [&str; 28] = [
     "sv: proc ok",
     "sv: net ok",
     "drv: load unload ok",
-    "doskrnl halted",
+    "boot: sys-virtio-blk.sys: error ",
 ];
 
 pub fn test_qemu(root: &Path) -> Result<(), String> {
