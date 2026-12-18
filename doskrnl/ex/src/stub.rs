@@ -599,6 +599,7 @@ fn servers() -> Result<Namespace, DosStatus> {
         ("\\env", doskrnl_sv_env::endpoint()),
         ("\\vol", doskrnl_sv_vol::endpoint()),
         ("\\dev", doskrnl_sv_dev::endpoint()),
+        ("\\net", doskrnl_sv_net::endpoint()),
     ];
     for (path, ep) in others {
         ns.mount(msg::open_channel(ep)?, path, DOS_BIND_REPLACE, b"")?;
@@ -620,8 +621,9 @@ impl ps::ProcessHook for Hooks {
 
 static HOOKS: Hooks = Hooks;
 
-// COM1 has no interrupt routed: poll it every tick for \dev\cons.
-fn console_poller(_: usize) {
+// Every tick: COM1, which has no interrupt routed, for \dev\cons, and
+// the TCP/IP stack's timers.
+fn poller(_: usize) {
     let u = uart();
     loop {
         let mut b = [0u8; 64];
@@ -636,6 +638,7 @@ fn console_poller(_: usize) {
         if n > 0 {
             doskrnl_sv_dev::input(&b[..n]);
         }
+        doskrnl_sv_net::tick();
         ts::sleep(10_000_000);
     }
 }
@@ -749,6 +752,34 @@ fn env_vol_ok(boot: &Namespace) -> Result<bool, DosStatus> {
     m.mount(c, "C:\\", DOS_BIND_REPLACE, b"")?;
     let v = read_file(&mut m, "\\vol\\")?;
     Ok(env && Stat::decode(&v)?.0.name() == "C")
+}
+
+// Opens path read-write and returns it with what reading it gives.
+fn open_rw(n: &mut Namespace, path: &str) -> Result<(DosFid, String), DosStatus> {
+    let (f, _) = n.walk(path)?;
+    n.open(f, ORDWR)?;
+    let s = String::from_utf8(n.read(f, 0, 64)?).map_err(|_| DOS_ERR_ACCESS)?;
+    Ok((f, s))
+}
+
+// A TCP connection over loopback, set up and used the Plan 9 way.
+fn net_ok(boot: &Namespace) -> Result<bool, DosStatus> {
+    let mut n = boot.child(ClientId(13), DOS_NS_SHARE)?;
+    let (a, an) = open_rw(&mut n, "\\net\\tcp\\clone")?;
+    n.write(a, 0, b"announce *!7")?;
+    let (c, cn) = open_rw(&mut n, "\\net\\tcp\\clone")?;
+    n.write(c, 0, b"connect 127.0.0.1!7")?;
+    let (l, sn) = open_rw(&mut n, &format!("\\net\\tcp\\{an}\\listen"))?;
+    let (cd, _) = n.walk(&format!("\\net\\tcp\\{cn}\\data"))?;
+    n.open(cd, ORDWR)?;
+    let (sd, _) = n.walk(&format!("\\net\\tcp\\{sn}\\data"))?;
+    n.open(sd, ORDWR)?;
+    n.write(cd, 0, b"over tcp")?;
+    let got = n.read(sd, 0, 64)?;
+    for f in [a, c, l, cd, sd] {
+        n.clunk(f)?;
+    }
+    Ok(got == b"over tcp")
 }
 
 fn proc_ok(boot: &Namespace) -> Result<bool, DosStatus> {
@@ -898,15 +929,16 @@ pub fn run(info: &'static BootInfo) {
             return;
         }
     };
-    if ts::spawn(console_poller, 0).is_err() {
-        let _ = writeln!(o, "sv: no console poller");
+    if ts::spawn(poller, 0).is_err() {
+        let _ = writeln!(o, "sv: no poller");
     }
-    let checks: [(&str, fn(&Namespace) -> Result<bool, DosStatus>); 5] = [
+    let checks: [(&str, fn(&Namespace) -> Result<bool, DosStatus>); 6] = [
         ("dev", dev_ok),
         ("pipe", pipe_ok),
         ("srv post", post_ok),
         ("env vol", env_vol_ok),
         ("proc", proc_ok),
+        ("net", net_ok),
     ];
     for (name, f) in checks {
         match f(&boot) {

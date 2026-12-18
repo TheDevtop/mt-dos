@@ -435,6 +435,11 @@ pub fn killed() -> bool {
     s.thread(tid).killed
 }
 
+/// Nanoseconds since clock calibration.
+pub fn now() -> u64 {
+    cpu().monotonic_ns()
+}
+
 pub fn current() -> Tid {
     SCHED.lock().current()
 }

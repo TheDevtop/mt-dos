@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod audit;
 mod font;
 mod image;
 
@@ -165,10 +166,15 @@ fn main() -> ExitCode {
         }
     };
     let errs = match cmd {
-        "check-deps" => checkdeps(&crates),
+        "check-deps" => {
+            let mut errs = checkdeps(&crates);
+            errs.extend(audit::check_deps(&root));
+            errs
+        }
         "check-safety" => {
             let mut errs = checksafety(&crates);
             errs.extend(checklegal(&root));
+            errs.extend(audit::check_safety());
             errs
         }
         "font" => font::run(&root).err().into_iter().collect(),

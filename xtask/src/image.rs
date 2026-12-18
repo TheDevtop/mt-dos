@@ -192,7 +192,7 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
 }
 
 // What the boot must print, in order.
-const EXPECT: [&str; 26] = [
+const EXPECT: [&str; 27] = [
     "MT-DOS boot ok",
     "doskrnl ok",
     "hal: gdt idt ok",
@@ -218,6 +218,7 @@ const EXPECT: [&str; 26] = [
     "sv: srv post ok",
     "sv: env vol ok",
     "sv: proc ok",
+    "sv: net ok",
     "doskrnl halted",
 ];
 

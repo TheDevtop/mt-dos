@@ -60,7 +60,7 @@ In addition to all global rules in `mtdos-design.md`, `doskrnl.exe` and its Ring
 | `doskrnl-drv` | `EndpointPublisher` | `doskrnl-sv-srv` (wired in `doskrnl-ex`) | Publishes loaded `sys-*.sys` channel into `\srv\<name>`. |
 | `doskrnl-sv-dev` | `KdrvControlHook` | `doskrnl-drv` (wired in `doskrnl-ex`) | Exposes `\dev\kdrv\ctl` and `\dev\kdrv\<name>\stats`. |
 | `doskrnl-ps` | `ProcessHook` | `doskrnl-ex` | Told of every process start and end: gives a child a copy of its parent's `\env\` and frees it on exit. |
-| `doskrnl-sv-net` | `NetDeviceHook` | `doskrnl-ex` (**24A**) | Connects NIC driver channels (`sys-virtio-net`, `sys-e1000e`, `sys-bcmgenet`, `udrv-*`) to `doskrnl-sv-net`. |
+| `doskrnl-sv-net` | `NetDeviceHook` *(M2, with the first NIC)* | `doskrnl-ex` (**24A**) | Connects NIC driver channels (`sys-virtio-net`, `sys-e1000e`, `sys-bcmgenet`, `udrv-*`) to `doskrnl-sv-net`. |
 | `doskrnl-sv-net` | `NetEngine` *(internal)* | `SmoltcpEngine` *(M1–M4)* | Encapsulates `smoltcp` (Option Y) for drop-in future replacement. |
 
 ---
@@ -361,10 +361,10 @@ All `doskrnl-sv-*` crates are **`#![forbid(unsafe_code)]`** with zero cross-depe
 * **`doskrnl-sv-dev` (`\dev\`):** `null`, `zero`, `cons`. `cons` writes go to the `EarlyConsole`; reads are cooked: typed bytes are echoed, backspace edits, a read returns at most one line, `^D` on an empty line is end of file. Bytes arrive through `doskrnl_sv_dev::input`, fed by a `doskrnl-ex` thread polling COM1 every tick (no IRQ routed yet) and later by `\srv\kbd0` (**22B**). `kdrv\ctl` and `kdrv\<name>\stats` (`KdrvControlHook`) arrive with `doskrnl-drv`.
 * **`doskrnl-sv-pipe` (`\pipe\`):** Full-duplex stream pipes, 64 KiB buffered per direction. Tree: `\pipe\new` (clone file: opening it makes a pipe, reading it gives the id) and `\pipe\<id>\{a,b}`. `DosPipe` attaches with `"new"` and opens both ends directly (works under `DOS_NS_CLEAN` and backs **15A** `DosPostSrv`). EOF once the peer end has no open fid (or is shut for writing) and is drained; `DOS_ERR_BROKEN_PIPE` on write to a closed peer. `DOS_PIPE_MSG`, `\pipe\<id>\ctl` and `\pipe\named\` are deferred.
 * **`doskrnl-sv-net` (`\net\`, Option Y / **24A**):**
-  * Tree: `\net\ether0\*`, `\net\ipifc\*`, `\net\iproute`, `\net\arp`, `\net\cs`, `\net\tcp\*`, `\net\udp\*`.
-  * Depends on `doskrnl-ke-vm` for packet/ring buffers and defines `NetDeviceHook` (wired in `doskrnl-ex`).
-  * Internal `NetEngine` trait wraps `smoltcp` (`default-features = false`, minimal features). M1 = loopback/stub only; live IPv4 TCP/UDP in M2+; IPv6/DHCP/DNS deferred.
-  * `cargo xtask check-safety` audits `smoltcp` and allowlisted transitives' `unsafe` footprint.
+  * Tree: `\net\arp`, `\net\ipifc`, `\net\iproute` (read-only text), `\net\cs` (write `tcp!127.0.0.1!80`, read `\net\tcp\clone 127.0.0.1!80`; numeric only, `*` for announce), and `\net\{tcp,udp}\clone` + `<n>\{ctl,data,listen,local,remote,status}`. `\net\ether0\*` comes with a NIC.
+  * Plan 9 conversations: opening `clone` makes one, at its `ctl` (reading it gives `n`); `ctl` takes `connect a!p`, `announce *!p` and (tcp) `hangup`. An announced tcp conversation keeps up to 8 accepted connections; opening its `listen` waits for one and gives the new conversation's `ctl`. A conversation lives while a fid is on it; then tcp closes gracefully in the background (reset after 10 s). An announced udp conversation only receives; writing needs `connect` (Plan 9 `headers` mode deferred).
+  * Internal `NetEngine` trait (`engine.rs`), implemented by `SmoltcpEngine`: smoltcp 0.14 (`default-features = false`; `alloc`, `medium-ip`, `proto-ipv4`, `socket-tcp`, `socket-udp`) on a `127.0.0.1/8` loopback interface in M1. Polled at every request and by `tick()`, which the `doskrnl-ex` poller thread calls every 10 ms; time comes from `doskrnl_ke_ts::now`. Live NICs and `NetDeviceHook` in M2+; IPv6/DHCP/DNS deferred.
+  * `xtask` pins the crates.io crates it builds (`xtask/src/audit.rs`): `check-deps` fails on any crate or version outside the table, `check-safety` reports each crate's `unsafe` count and fails when one changes.
 
 ---
 
@@ -484,7 +484,7 @@ pub type DriverEntryFn = extern "C" fn(
 2. **Phase 0 (`doskrnl-ex`):** Initialize `doskrnl-hal-core` (`early_console` TX/RX up first) -> `doskrnl-ke-vm` (PFN DB from the `BootInfo` memory map, remove identity trampoline, reclaim `BootReclaimable`, start the heap; route page faults to it) -> `doskrnl-ke-ts` (`PerCpu`, scheduler, DPCs on the heap) -> `doskrnl-mm` -> `doskrnl-msg` -> `doskrnl-ns` -> `doskrnl-ps`.
 3. **Phase 1 (`doskrnl-ex`):**
    * Wire `SyscallHandler`.
-   * Initialize `doskrnl-drv` + built-in servers (`\proc\`, `\env\`, `\srv\`, `\vol\`, `\pipe\`, `\dev\`, `\net\`), wire `EndpointPublisher`, `KdrvControlHook`, `ProcessHook`, `NetDeviceHook`, and start the console poller.
+   * Initialize `doskrnl-drv` + built-in servers (`\proc\`, `\env\`, `\srv\`, `\vol\`, `\pipe\`, `\dev\`, `\net\`), wire `EndpointPublisher`, `KdrvControlHook`, `ProcessHook`, and start the poller (COM1 input, network timers).
    * Load `sys-virtio-blk.sys` (`cfg = "transport=auto"`) and `sys-fat.sys` (`cfg = "blk=blk0;part=auto"`) from RAM `boot.bnd`.
    * Mount `C:\` via `doskrnl-ns` (`attach_args = ""`).
    * Cache `C:\lib\dos.dll` section; bind `\lib\` -> `C:\lib\` (snapshot bind).

@@ -24,6 +24,7 @@ doskrnl-ps = { path = "../ps" }
 doskrnl-mm = { path = "../mm" }
 doskrnl-sv-dev = { path = "../sv/dev" }
 doskrnl-sv-env = { path = "../sv/env" }
+doskrnl-sv-net = { path = "../sv/net" }
 doskrnl-sv-pipe = { path = "../sv/pipe" }
 doskrnl-sv-proc = { path = "../sv/proc" }
 doskrnl-sv-srv = { path = "../sv/srv" }

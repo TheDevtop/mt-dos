@@ -61,9 +61,9 @@ Complete slices strictly in order (**Slice 0 → Slice 6**):
 
 ### Slice 4 — Kernel Servers, Driver Loader & M1 `sys-*.sys` (Layers 3–4)
 - [x] Built-in `#![forbid(unsafe_code)]` servers: `doskrnl-sv-{srv,proc,env,vol,dev,pipe}` (incl. `ReqCtx::client` scoping in `\env\` & `\vol\`, `DosPostSrv` pipe-post support in `\srv\` **15A**, cooked `\dev\cons` fed from polled `COM1` RX **22B**, `ProcessHook` copying `\env\`, `DosPipe`/`DosPostSrv`/`DosMount` syscalls)
-- [ ] `doskrnl-sv-net` (`doskrnl-ke-vm` edge, `NetDeviceHook`, `NetEngine` trait + audited `smoltcp` Option Y **24A**, loopback/stub only in M1)
+- [x] `doskrnl-sv-net` (`NetEngine` trait + audited `smoltcp` 0.14 Option Y **24A** on a `127.0.0.1/8` loopback interface; Plan 9 `tcp`/`udp` conversations, `cs`, `ipifc`, `iproute`, `arp`; `xtask` crate/version/`unsafe`-count pinning)
 - [ ] `doskrnl-drv` (**9C** checks, packed LE `entry_offset`, `DriverId` resource & port-I/O allowlist tracker **22B**, $\text{W} \oplus \text{X}$ + guard pages, `flush_icache_range`, 5-step unload quiesce w/ `on_flush`, `KdrvControlHook` for `\dev\kdrv\`)
-- [ ] `doskrnl-ex` (Phase 0/1 boot order, `#[global_allocator]`, route page faults to `doskrnl-ke-vm`, wire `SyscallHandler`, `EndpointPublisher`, `KdrvControlHook`, `ProcessHook`, `NetDeviceHook`, console poller; load `boot.bnd` drivers, mount `C:\`, cache `C:\lib\dos.dll`, bind `\lib\`, reclaim `BootBundle`, spawn `C:\sys\sm.exe` read-only with `DOS_CAP_ALL`)
+- [ ] `doskrnl-ex` (Phase 0/1 boot order, `#[global_allocator]`, route page faults to `doskrnl-ke-vm`, wire `SyscallHandler`, `EndpointPublisher`, `KdrvControlHook`, `ProcessHook`, poller (COM1 + `\net\` ticks); load `boot.bnd` drivers, mount `C:\`, cache `C:\lib\dos.dll`, bind `\lib\`, reclaim `BootBundle`, spawn `C:\sys\sm.exe` read-only with `DOS_CAP_ALL`)
 - [ ] `sdk/kdrv` (`export_kdrv!` bridging `base-proto` / `ReqCtx`)
 - [ ] Out-of-tree M1 drivers (static `compiler_builtins` + `#[panic_handler]`):
   - [ ] `sys-virtio-blk.sys` (VirtIO-PCI on `amd64` + VirtIO-MMIO on `aarch64` **31A**)
