@@ -67,7 +67,7 @@ Complete slices strictly in order (**Slice 0 → Slice 6**):
 - [x] `sdk/kdrv` (`export_kdrv!` bridging `base-proto` / `ReqCtx`: `Driver` trait over `Server`, note + entry + vtable, pool `#[global_allocator]`, logging `#[panic_handler]`, safe `Host` over `HostApi` but IRQs; `sys-test.sys` ported)
 - [ ] Out-of-tree M1 drivers (static `compiler_builtins` + `#[panic_handler]`):
   - [x] `sys-virtio-blk.sys` (VirtIO-PCI on `amd64` + VirtIO-MMIO on `aarch64` **31A**; brings HAL PCI config access and `HostApi` `pci_*`; M1: modern PCI transport, polled, `\srv\blk0\data`; MMIO transport with the aarch64 kernel in M2; `test-qemu` disk on `virtio-blk-pci`)
-  - [ ] `sys-fat.sys` (channel IPC to `\srv\blk0`, minimal MBR/GPT parser for shared GPT FAT32 image **23B**, `query_time` `mtime_ns`, reserved DOS name rejection)
+  - [x] `sys-fat.sys` (channel IPC to `\srv\blk0`, minimal MBR/GPT parser for shared GPT FAT32 image **23B**, `query_time` `mtime_ns`, reserved DOS name rejection; `sdk-kdrv` `Host::call`, volume opened at first attach, read-write with LFN, no rename; `C:\README.TXT` on the image)
   - [ ] `sys-ps2kbd.sys` (`amd64` only, `boot = false`, scoped port `0x60`/`0x64` + IRQ 1 via MADT ISO, Set 1 → UTF-8 → `\srv\kbd0` fed into `\dev\cons`, graceful probe failure on headless **22B**; brings IOAPIC routing, `register_irq` and `reply_msg` from DPCs)
 
 ### Slice 5 — `dos.dll` & `sdk-std`

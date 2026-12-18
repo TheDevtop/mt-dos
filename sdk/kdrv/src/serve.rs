@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use base_abi::{DOS_ERR_BAD_FORMAT, DOS_ERR_BUFFER_TOO_SMALL, DOS_ERR_NOT_FOUND, DosStatus};
 use base_proto::{HEADER_LEN, IOHDR, MAX_MSIZE, Msg, NO_TAG, ReqCtx, Server, Stat, decode, encode};
 
-fn encode_vec(tag: u16, m: &Msg) -> Result<Vec<u8>, DosStatus> {
+pub(crate) fn encode_vec(tag: u16, m: &Msg) -> Result<Vec<u8>, DosStatus> {
     let mut buf = vec![0; 512];
     let n = match encode(tag, m, &mut buf) {
         Err(DOS_ERR_BUFFER_TOO_SMALL) => {

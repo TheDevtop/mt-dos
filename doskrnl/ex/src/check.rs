@@ -17,8 +17,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use base_abi::{
     DOS_BIND_REPLACE, DOS_CAP_ALL, DOS_ERR_ACCESS, DOS_ERR_BAD_FORMAT, DOS_ERR_BROKEN_PIPE, DOS_ERR_BUSY,
-    DOS_ERR_NOT_FOUND, DOS_ERR_UNLOADING, DOS_ERR_UNSUPPORTED, DOS_INVALID_FID, DOS_NS_COPY, DOS_NS_SHARE, DOS_OK,
-    DOS_OP_READ, DOS_WAIT_PRIVATE, DosCompletion, DosStatus, MT_KIND_DLL, MT_KIND_EXE,
+    DOS_ERR_INVALID_ARG, DOS_ERR_NOT_FOUND, DOS_ERR_UNLOADING, DOS_ERR_UNSUPPORTED, DOS_INVALID_FID, DOS_NS_COPY,
+    DOS_NS_SHARE, DOS_OK, DOS_OP_READ, DOS_WAIT_PRIVATE, DosCompletion, DosStatus, MT_KIND_DLL, MT_KIND_EXE,
 };
 use base_bootabi::{BootInfo, Bundle, HHDM_BASE, KERNEL_VIRT_BASE, MMIO_BASE};
 use base_proto::{ClientId, OREAD, ORDWR, QID_DIR, QID_FILE, Qid, ReqCtx, Server, Stat, WalkResult};
@@ -712,6 +712,68 @@ fn blk_ok(boot: &Namespace, info: &BootInfo) -> Result<bool, DosStatus> {
     Ok(r?.starts_with(b"EFI PART"))
 }
 
+// What xtask puts in C:\README.TXT.
+const README: &[u8] = b"Welcome to MT-DOS.\n";
+
+// The names a directory read gives.
+fn names(d: &[u8]) -> Result<Vec<String>, DosStatus> {
+    let mut v = Vec::new();
+    let mut at = 0;
+    while at < d.len() {
+        let (st, n) = Stat::decode(&d[at..])?;
+        v.push(String::from(st.name()));
+        at += n;
+    }
+    Ok(v)
+}
+
+// C:\README.TXT reads back and the root lists; a long-named file is
+// made, written, found again in another case, read and removed; a DOS
+// device name is refused.
+fn fat_use(n: &mut Namespace) -> Result<bool, DosStatus> {
+    let (s, _) = n.walk("\\srv\\fat0")?;
+    let r = syscall::mount(n, s, "\\fat", DOS_BIND_REPLACE, b"");
+    n.clunk(s)?;
+    r?;
+    let readme = read_file(n, "\\fat\\README.TXT")? == README;
+    let root = names(&read_file(n, "\\fat\\")?)?;
+    let listed = ["README.TXT", "EFI", "MT-DOS"].iter().all(|x| root.iter().any(|r| r == x));
+    let (d, _) = n.walk("\\fat")?;
+    let refused = n.create(d, "con.txt", ORDWR, QID_FILE).err() == Some(DOS_ERR_INVALID_ARG);
+    let (f, _, _) = n.create(d, "Scratch File.txt", ORDWR, QID_FILE)?;
+    n.clunk(d)?;
+    let data: Vec<u8> = (0..5000u32).map(|i| (i * 7) as u8).collect();
+    let w = n.write(f, 0, &data);
+    n.clunk(f)?;
+    w?;
+    let (g, _) = n.walk("\\fat\\SCRATCH FILE.TXT")?;
+    let back = n.open(g, OREAD).and_then(|_| n.read(g, 0, 8192));
+    n.remove(g)?;
+    let gone = n.walk("\\fat\\scratch file.txt").is_err();
+    Ok(readme && listed && refused && back? == data && gone)
+}
+
+// sys-fat.sys over sys-virtio-blk.sys, both from the boot bundle, then
+// unloaded again for Phase 1 to load.
+fn fat_ok(boot: &Namespace, info: &BootInfo) -> Result<bool, DosStatus> {
+    // SAFETY: the checks run before Phase 1 reclaims the bundle.
+    let b = Bundle::parse(unsafe { boot::bundle(info) }).map_err(|_| DOS_ERR_BAD_FORMAT)?;
+    let find = |name| b.find(name).ok_or(DOS_ERR_NOT_FOUND);
+    let blk = doskrnl_drv::load(find("sys-virtio-blk.sys")?.data, b"transport=auto", &[])?;
+    let fat = match find("sys-fat.sys").and_then(|e| doskrnl_drv::load(e.data, b"blk=blk0;part=auto", &[])) {
+        Ok(id) => id,
+        Err(e) => {
+            let _ = doskrnl_drv::unload(blk, true);
+            return Err(e);
+        }
+    };
+    let r = fat_use(&mut boot.child(ClientId(16), DOS_NS_COPY)?);
+    let u = doskrnl_drv::unload(fat, true).and(doskrnl_drv::unload(blk, true));
+    let r = r?;
+    u?;
+    Ok(r)
+}
+
 fn proc_ok(boot: &Namespace) -> Result<bool, DosStatus> {
     let child = spawn_test(boot.child(ClientId(11), DOS_NS_COPY)?, &["test", "spin"])?;
     let mut n = boot.child(ClientId(12), DOS_NS_COPY)?;
@@ -812,6 +874,14 @@ pub fn run(o: &mut impl Write, boot: &Namespace, info: &BootInfo, ioapic: Option
         }
         r => {
             let _ = writeln!(o, "drv: virtio-blk {r:?}");
+        }
+    }
+    match fat_ok(boot, info) {
+        Ok(true) => {
+            let _ = writeln!(o, "drv: fat ok");
+        }
+        r => {
+            let _ = writeln!(o, "drv: fat {r:?}");
         }
     }
 }

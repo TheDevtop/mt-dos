@@ -173,6 +173,8 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
     let bnd_path = out.join("boot.bnd");
     fs::write(&bnd_path, &bnd).map_err(|e| format!("{}: {e}", bnd_path.display()))?;
 
+    let readme = out.join("README.TXT");
+    fs::write(&readme, README).map_err(|e| format!("{}: {e}", readme.display()))?;
     let part = out.join("part.img");
     let _ = fs::remove_file(&part);
     let kib = PART_KIB.to_string();
@@ -183,6 +185,7 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
         (root.join("target/x86_64-unknown-uefi/debug/boot-efi.efi"), "/EFI/BOOT/BOOTX64.EFI"),
         (root.join("target/amd64-unknown-mtdos/debug/doskrnl"), "/MT-DOS/doskrnl.exe"),
         (bnd_path, "/MT-DOS/boot.bnd"),
+        (readme, "/README.TXT"),
     ];
     for (src, dst) in copies {
         run(Command::new("mcopy").arg("-o").arg("-i").arg(&part).arg(src).arg(img(dst)))?;
@@ -195,10 +198,12 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
 }
 
 const MTDB_FLAG_BOOT_CRITICAL: u32 = 1;
+// C:\README.TXT; doskrnl-ex's checks read it back.
+const README: &str = "Welcome to MT-DOS.\n";
 
-// What the boot must print, in order. Phase 1 stops at sys-fat.sys
-// until it is written.
-const EXPECT: [&str; 30] = [
+// What the boot must print, in order. Phase 1 stops at the missing
+// dos.dll until it is written.
+const EXPECT: [&str; 31] = [
     "MT-DOS boot ok",
     "doskrnl ok",
     "hal: gdt idt ok",
@@ -227,8 +232,9 @@ const EXPECT: [&str; 30] = [
     "sv: net ok",
     "drv: load unload ok",
     "drv: virtio-blk ok",
+    "drv: fat ok",
     "sys-virtio-blk: blk0: ",
-    "boot: sys-fat.sys: error ",
+    "boot: C:\\lib\\dos.dll: error 2",
 ];
 
 pub fn test_qemu(root: &Path) -> Result<(), String> {

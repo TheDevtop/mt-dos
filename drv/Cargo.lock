@@ -32,6 +32,11 @@ dependencies = [
 [[package]]
 name = "sys-fat"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "sdk-kdrv",
+]
 
 [[package]]
 name = "sys-ps2kbd"

@@ -16,17 +16,19 @@ mod host;
 mod serve;
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::fmt::{self, Write};
 use core::ops::{Deref, DerefMut};
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, Ordering};
 
-use base_abi::{DOS_ERR_INVALID_ARG, DOS_OK, DosStatus, MT_KIND_SYS};
+use base_abi::{DOS_ERR_BUSY, DOS_ERR_INVALID_ARG, DOS_OK, DosStatus, MT_KIND_SYS};
 use base_kabi::KDRV_ABI_VERSION;
-use base_proto::{ClientId, ReqCtx, Server};
+use base_proto::{ClientId, MAX_MSIZE, Msg, NO_TAG, ReqCtx, Server, decode};
 
 pub use base_kabi::{ByteSlice, DriverVtable, HostApi, PciAddr};
 pub use host::Host;
@@ -74,17 +76,25 @@ unsafe impl GlobalAlloc for Pool {
     }
 }
 
-// The driver behind drv_ctx. The kernel may enter it from several threads
-// at once; Server takes &mut self, so one lock serializes them.
-struct Slot<D> {
+// A lock whose waiters yield the CPU. The driver behind drv_ctx is one:
+// the kernel may enter it from several threads at once, and Server takes
+// &mut self.
+struct Lock<T> {
     busy: AtomicBool,
-    d: UnsafeCell<D>,
+    d: UnsafeCell<T>,
 }
 
-struct Guard<'a, D>(&'a Slot<D>);
+// SAFETY: the lock hands out the T to one thread at a time.
+unsafe impl<T: Send> Sync for Lock<T> {}
 
-impl<D> Slot<D> {
-    fn lock(&self, h: Host) -> Guard<'_, D> {
+struct Guard<'a, T>(&'a Lock<T>);
+
+impl<T> Lock<T> {
+    const fn new(v: T) -> Lock<T> {
+        Lock { busy: AtomicBool::new(false), d: UnsafeCell::new(v) }
+    }
+
+    fn lock(&self, h: Host) -> Guard<'_, T> {
         while self.busy.swap(true, Ordering::Acquire) {
             h.yield_now();
         }
@@ -114,10 +124,50 @@ impl<D> Drop for Guard<'_, D> {
 }
 
 /// # Safety
-/// ctx must be the Slot<D> entry made, not yet freed by on_unload.
-unsafe fn slot<'a, D>(ctx: *mut c_void) -> &'a Slot<D> {
+/// ctx must be the Lock<D> entry made, not yet freed by on_unload.
+unsafe fn slot<'a, D>(ctx: *mut c_void) -> &'a Lock<D> {
     // SAFETY: the caller's contract.
-    unsafe { &*(ctx as *const Slot<D>) }
+    unsafe { &*(ctx as *const Lock<D>) }
+}
+
+// Replies to the driver's own requests, by tag, until call takes them. A
+// reply may arrive inside send_msg, on the calling thread, so this is not
+// the driver's lock.
+static PENDING: Lock<BTreeMap<u16, Option<Vec<u8>>>> = Lock::new(BTreeMap::new());
+static NEXT_TAG: AtomicU16 = AtomicU16::new(0);
+
+impl Host {
+    /// Sends m on chan (from open) and waits for its reply, returned
+    /// whole; an Rerror comes back as its status. m's tag is chosen here.
+    pub fn call(&self, chan: u64, m: &Msg) -> Result<Vec<u8>, DosStatus> {
+        let tag = {
+            let mut p = PENDING.lock(*self);
+            let t = (0..=u16::MAX)
+                .map(|_| NEXT_TAG.fetch_add(1, Ordering::Relaxed))
+                .find(|t| *t != NO_TAG && !p.contains_key(t))
+                .ok_or(DOS_ERR_BUSY)?;
+            p.insert(t, None);
+            t
+        };
+        let r = serve::encode_vec(tag, m).and_then(|req| self.send(chan, tag, &req));
+        if let Err(e) = r {
+            PENDING.lock(*self).remove(&tag);
+            return Err(e);
+        }
+        let rep = loop {
+            {
+                let mut p = PENDING.lock(*self);
+                if p.get(&tag).is_some_and(Option::is_some) {
+                    break p.remove(&tag).flatten().unwrap_or_default();
+                }
+            }
+            self.yield_now();
+        };
+        match decode(&rep, MAX_MSIZE)? {
+            (_, Msg::Rerror { status, .. }) => Err(status),
+            _ => Ok(rep),
+        }
+    }
 }
 
 extern "C" fn on_msg<D: Driver>(ctx: *mut c_void, client: u64, chan: u64, tag: u16, req: ByteSlice) {
@@ -136,8 +186,16 @@ extern "C" fn on_msg<D: Driver>(ctx: *mut c_void, client: u64, chan: u64, tag: u
 // Every request is answered before on_msg returns: nothing to flush.
 extern "C" fn on_flush(_: *mut c_void, _: u64, _: u16) {}
 
-// Drivers send no requests of their own yet.
-extern "C" fn on_reply(_: *mut c_void, _: u64, _: u16, _: ByteSlice) {}
+extern "C" fn on_reply(_: *mut c_void, _: u64, tag: u16, resp: ByteSlice) {
+    let Some(h) = host() else {
+        return;
+    };
+    // SAFETY: the kernel passes the reply for the call's duration.
+    let resp = unsafe { core::slice::from_raw_parts(resp.ptr, resp.len) };
+    if let Some(s) = PENDING.lock(h).get_mut(&tag) {
+        *s = Some(resp.to_vec());
+    }
+}
 
 extern "C" fn on_unload<D: Driver>(ctx: *mut c_void) -> u32 {
     let Some(h) = host() else {
@@ -149,7 +207,7 @@ extern "C" fn on_unload<D: Driver>(ctx: *mut c_void) -> u32 {
     }
     // SAFETY: entry made ctx with Box::into_raw, and once on_unload
     // succeeds the kernel never enters the driver again.
-    drop(unsafe { Box::from_raw(ctx as *mut Slot<D>) });
+    drop(unsafe { Box::from_raw(ctx as *mut Lock<D>) });
     DOS_OK
 }
 
@@ -174,7 +232,7 @@ pub unsafe fn entry<D: Driver>(host: *const HostApi, cfg: ByteSlice, out: *mut D
         Ok(d) => d,
         Err(e) => return e,
     };
-    let s = Box::into_raw(Box::new(Slot { busy: AtomicBool::new(false), d: UnsafeCell::new(d) }));
+    let s = Box::into_raw(Box::new(Lock::new(d)));
     let vt = DriverVtable {
         abi_version: KDRV_ABI_VERSION,
         drv_ctx: s as *mut c_void,
