@@ -47,6 +47,13 @@ pub trait Endpoint: Send + Sync {
     fn request(&self, chan: ChannelId, ctx: ReqCtx, req: &[u8]) -> Option<Vec<u8>>;
 }
 
+// So a static server can sit behind a channel.
+impl<E: Endpoint + ?Sized> Endpoint for &'static E {
+    fn request(&self, chan: ChannelId, ctx: ReqCtx, req: &[u8]) -> Option<Vec<u8>> {
+        (**self).request(chan, ctx, req)
+    }
+}
+
 enum Kind {
     Sync { done: Arc<AtomicU32>, reply: Option<Vec<u8>> },
     Async { tid: Tid, ctag: u16, op: u8, user_data: u64, dest: u64 },
@@ -106,7 +113,7 @@ pub(crate) fn encode_vec(tag: u16, m: &Msg, msize: u32) -> Result<Vec<u8>, DosSt
     Ok(buf)
 }
 
-fn rerror(tag: u16, status: DosStatus) -> Vec<u8> {
+pub fn rerror(tag: u16, status: DosStatus) -> Vec<u8> {
     encode_vec(tag, &Msg::Rerror { status, diag: "" }, MIN_MSIZE).expect("msg: Rerror fits")
 }
 

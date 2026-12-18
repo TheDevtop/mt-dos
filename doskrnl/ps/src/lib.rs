@@ -11,7 +11,8 @@ extern crate alloc;
 mod startup;
 
 use alloc::collections::BTreeMap;
-use alloc::sync::Arc;
+use alloc::string::String;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
@@ -81,9 +82,15 @@ impl ProcState {
 
 pub struct Process {
     pub pid: u64,
+    pub ppid: u64,
+    /// argv[0] at creation.
+    pub name: String,
     pub caps: u32,
     // Rank 10: outer syscall serialization (doskrnl-design.md §4.1).
     pub state: Mutex<ProcState>,
+    // For \proc\ without the state lock, which a syscall holds while it
+    // waits on a message.
+    space: Weak<AddressSpace>,
     live: AtomicU32,
     exiting: AtomicBool,
     code: AtomicI32,
@@ -94,6 +101,39 @@ impl Process {
     pub fn client(&self) -> ClientId {
         ClientId(self.pid)
     }
+
+    pub fn threads(&self) -> u32 {
+        self.live.load(Ordering::Acquire)
+    }
+
+    pub fn exiting(&self) -> bool {
+        self.exiting.load(Ordering::Acquire)
+    }
+
+    /// (address space claimed, of it mapped), in bytes; zeros once exited.
+    pub fn usage(&self) -> (usize, usize) {
+        self.space.upgrade().map_or((0, 0), |s| s.usage())
+    }
+}
+
+/// Told about every process start and end, outside any lock: how \env\
+/// gives a child a copy of its parent's environment.
+pub trait ProcessHook: Sync {
+    /// child is about to run its first thread.
+    fn spawned(&self, parent: ClientId, child: ClientId);
+    /// The last thread of client has exited.
+    fn exited(&self, client: ClientId);
+}
+
+// Rank 11, like THREADS, but never held with it or anything else.
+static HOOK: Mutex<Option<&'static dyn ProcessHook>> = Mutex::new(11, None);
+
+pub fn set_process_hook(h: &'static dyn ProcessHook) {
+    *HOOK.lock() = Some(h);
+}
+
+fn hook() -> Option<&'static dyn ProcessHook> {
+    *HOOK.lock()
 }
 
 pub struct Thread {
@@ -115,14 +155,31 @@ pub fn current() -> Option<Arc<Thread>> {
     THREADS.lock().get(&ts::current()).cloned()
 }
 
+/// The processes with a live thread, by pid.
+pub fn processes() -> Vec<Arc<Process>> {
+    let mut v: Vec<Arc<Process>> = THREADS.lock().values().map(|t| t.process.clone()).collect();
+    v.sort_by_key(|p| p.pid);
+    v.dedup_by_key(|p| p.pid);
+    v
+}
+
+pub fn process(pid: u64) -> Option<Arc<Process>> {
+    THREADS.lock().values().find(|t| t.process.pid == pid).map(|t| t.process.clone())
+}
+
 /// The kernel itself as a process (pid 0, all capabilities, no threads):
 /// the parent of the first user process.
 pub fn kernel_process(ns: Namespace) -> Result<Arc<Process>, DosStatus> {
-    let st = ProcState { ns, space: Some(AddressSpace::new()?), handles: BTreeMap::new(), next: 0 };
+    let space = AddressSpace::new()?;
+    let weak = Arc::downgrade(&space);
+    let st = ProcState { ns, space: Some(space), handles: BTreeMap::new(), next: 0 };
     Ok(Arc::new(Process {
         pid: 0,
+        ppid: 0,
+        name: String::from("doskrnl.exe"),
         caps: DOS_CAP_ALL,
         state: Mutex::new(10, st),
+        space: weak,
         live: AtomicU32::new(0),
         exiting: AtomicBool::new(false),
         code: AtomicI32::new(0),
@@ -259,10 +316,14 @@ pub fn create_process(
         }
     };
     let st = ProcState { ns, space: Some(space.clone()), handles: BTreeMap::new(), next: 0 };
+    let name = startup.argv.first().map(|a| String::from_utf8_lossy(a).into_owned()).unwrap_or_default();
     let p = Arc::new(Process {
         pid,
+        ppid: parent.pid,
+        name,
         caps,
         state: Mutex::new(10, st),
+        space: Arc::downgrade(&space),
         live: AtomicU32::new(0),
         exiting: AtomicBool::new(false),
         code: AtomicI32::new(0),
@@ -275,8 +336,15 @@ pub fn create_process(
             return Err(e);
         }
     };
+    let h = hook();
+    if let Some(h) = h {
+        h.spawned(parent.client(), p.client());
+    }
     if let Err(e) = start_thread(&p, &space, entry, stack, a0, a1) {
         p.state.lock().ns.close();
+        if let Some(h) = h {
+            h.exited(p.client());
+        }
         return Err(e);
     }
     let h = parent.state.lock().insert(Handle::Process(p.clone()))?;
@@ -353,21 +421,25 @@ pub fn wait_thread(t: &Thread, timeout_ns: u64) -> Result<i32, DosStatus> {
     Ok(t.code.load(Ordering::Acquire))
 }
 
+/// Ends p with code (unless it is already ending): every thread of it
+/// exits at its next kernel boundary, the current one included.
+pub fn kill(p: &Arc<Process>, code: i32) {
+    if !p.exiting.swap(true, Ordering::AcqRel) {
+        p.code.store(code, Ordering::Release);
+    }
+    let tids: Vec<Tid> = THREADS.lock().values().filter(|t| Arc::ptr_eq(&t.process, p)).map(|t| t.tid).collect();
+    for tid in tids {
+        ts::kill(tid);
+    }
+}
+
 /// DosExitProcess: records code, kills every other thread of the process
 /// and exits this one.
 pub fn exit_process(code: i32) -> ! {
     let Some(t) = current() else {
         panic!("ps: exit_process outside a user thread");
     };
-    let p = t.process.clone();
-    if !p.exiting.swap(true, Ordering::AcqRel) {
-        p.code.store(code, Ordering::Release);
-    }
-    let others: Vec<Tid> = THREADS.lock().values().filter(|o| Arc::ptr_eq(&o.process, &p) && o.tid != t.tid).map(|o| o.tid).collect();
-    for tid in others {
-        ts::kill(tid);
-    }
-    drop(p);
+    kill(&t.process, code);
     drop(t);
     exit_thread(code)
 }
@@ -408,6 +480,9 @@ pub fn exit_thread(code: i32) -> ! {
         };
         drop(handles);
         drop(space);
+        if let Some(h) = hook() {
+            h.exited(p.client());
+        }
         set_flag(&p.done);
     }
     drop(p);

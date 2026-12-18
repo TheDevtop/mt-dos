@@ -22,6 +22,12 @@ doskrnl-msg = { path = "../msg" }
 doskrnl-ns = { path = "../ns" }
 doskrnl-ps = { path = "../ps" }
 doskrnl-mm = { path = "../mm" }
+doskrnl-sv-dev = { path = "../sv/dev" }
+doskrnl-sv-env = { path = "../sv/env" }
+doskrnl-sv-pipe = { path = "../sv/pipe" }
+doskrnl-sv-proc = { path = "../sv/proc" }
+doskrnl-sv-srv = { path = "../sv/srv" }
+doskrnl-sv-vol = { path = "../sv/vol" }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 doskrnl-hal-cpu-amd64 = { path = "../hal/cpu/amd64" }

@@ -88,8 +88,8 @@ pub fn twalk<'a>(fid: u32, new_fid: u32, names: &[&'a str]) -> Result<Msg<'a>, D
     Ok(Msg::Twalk { fid, new_fid, nwname: names.len() as u16, wname })
 }
 
-// A walk element is a single pre-split path segment.
-fn valid_name(s: &str) -> bool {
+/// A walk element: a single pre-split path segment, as Tcreate's name.
+pub fn valid_name(s: &str) -> bool {
     !s.is_empty() && s != "." && s != ".." && !s.contains(['\\', '/'])
 }
 
@@ -253,6 +253,31 @@ impl Stat {
         w.str(self.name())?;
         Ok(n)
     }
+}
+
+/// A directory read: the records of stats from offset, which must be 0 or
+/// a record boundary, as many whole ones as fit in out. Past the end is EOF.
+pub fn dir_read(stats: &[Stat], offset: u64, out: &mut [u8]) -> Result<usize, DosStatus> {
+    let mut pos = 0u64;
+    let mut n = 0;
+    for s in stats {
+        let len = s.wire_len();
+        if pos < offset {
+            pos += len as u64;
+            continue;
+        }
+        if pos > offset {
+            return Err(DOS_ERR_INVALID_ARG);
+        }
+        if len > out.len() - n {
+            return if n == 0 { Err(DOS_ERR_BUFFER_TOO_SMALL) } else { Ok(n) };
+        }
+        n += s.encode(&mut out[n..])?;
+    }
+    if n == 0 && pos > offset {
+        return Err(DOS_ERR_INVALID_ARG);
+    }
+    Ok(n)
 }
 
 /// Decodes the first message in buf. Bytes past the header's size are left
@@ -662,6 +687,24 @@ mod tests {
             t[0..4].copy_from_slice(&(cut as u32).to_le_bytes());
             assert_eq!(decode(&t[..cut], DEFAULT_MSIZE), Err(DOS_ERR_BAD_FORMAT), "{cut}");
         }
+    }
+
+    #[test]
+    fn dir_reads() {
+        let mut a = stat();
+        a.set_name("a").unwrap();
+        let v = [a, stat(), a];
+        let (la, lb) = (a.wire_len(), stat().wire_len());
+        let mut buf = [0u8; 512];
+        assert_eq!(dir_read(&v, 0, &mut buf), Ok(2 * la + lb));
+        assert_eq!(Stat::decode(&buf[la..]).unwrap().0, stat());
+        assert_eq!(dir_read(&v, 0, &mut buf[..la + lb - 1]), Ok(la));
+        assert_eq!(dir_read(&v, la as u64, &mut buf), Ok(la + lb));
+        assert_eq!(dir_read(&v, 1, &mut buf), Err(DOS_ERR_INVALID_ARG));
+        assert_eq!(dir_read(&v, (la + lb + 1) as u64, &mut buf), Err(DOS_ERR_INVALID_ARG));
+        assert_eq!(dir_read(&v, (2 * la + lb) as u64, &mut buf), Ok(0));
+        assert_eq!(dir_read(&v, 999, &mut buf), Ok(0));
+        assert_eq!(dir_read(&v, 0, &mut buf[..la - 1]), Err(DOS_ERR_BUFFER_TOO_SMALL));
     }
 
     #[test]

@@ -11,19 +11,29 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use base_abi::*;
-use base_proto::{Qid, Stat};
+use base_proto::{ORDWR, Qid, Stat, valid_name};
 use doskrnl_hal_core::{VirtAddr, cpu, user_range_ok};
 use doskrnl_ke_ts::{self as ts, RING_SLOTS};
 use doskrnl_mm::{BackingPager, Section};
-use doskrnl_msg as msg;
-use doskrnl_ns::Namespace;
+use doskrnl_msg::{self as msg, ChannelId};
+use doskrnl_ns::{DosFid, Namespace};
 use doskrnl_ps::{self as ps, Handle, Process, Startup};
 
 const PATH_MAX: usize = 4096;
 const IO_MAX: usize = 1024 * 1024;
 const ARGC_MAX: usize = 1024;
+
+/// The \srv\ and \pipe\ channels, set at boot: DosMount, DosPostSrv
+/// and DosPipe use those servers whatever the caller's namespace holds.
+pub static SRV: AtomicU64 = AtomicU64::new(0);
+pub static PIPE: AtomicU64 = AtomicU64::new(0);
+
+fn chan(c: &AtomicU64) -> ChannelId {
+    ChannelId(c.load(Ordering::Acquire))
+}
 
 pub struct Handler;
 
@@ -126,6 +136,55 @@ impl BackingPager for FidPager<'_> {
     }
 }
 
+// Opens end name of the pipe directory dir into ns.
+fn pipe_end(ns: &mut Namespace, c: ChannelId, dir: u32, name: &str) -> Result<DosFid, DosStatus> {
+    let (f, _) = msg::walk(c, ns.client, dir, &[name])?;
+    let f = f.ok_or(DOS_ERR_NOT_FOUND)?;
+    match msg::open(c, ns.client, f, ORDWR) {
+        Ok((qid, iounit)) => ns.insert(c, f, qid, iounit, ORDWR),
+        Err(e) => {
+            let _ = msg::clunk(c, ns.client, f);
+            Err(e)
+        }
+    }
+}
+
+/// DosPipe: the two ends of a new pipe, open read-write in ns.
+pub fn pipe(ns: &mut Namespace) -> Result<(DosFid, DosFid), DosStatus> {
+    let c = chan(&PIPE);
+    let (dir, _) = msg::attach(c, ns.client, b"new")?;
+    let r = pipe_end(ns, c, dir, "a").and_then(|a| match pipe_end(ns, c, dir, "b") {
+        Ok(b) => Ok((a, b)),
+        Err(e) => {
+            let _ = ns.clunk(a);
+            Err(e)
+        }
+    });
+    let _ = msg::clunk(c, ns.client, dir);
+    r
+}
+
+/// DosPostSrv (15A): \srv\name speaks base-proto through fid, a pipe
+/// end, to whoever holds the other end.
+pub fn post_srv(ns: &Namespace, name: &str, fid: DosFid) -> Result<(), DosStatus> {
+    let f = ns.io.fids.get(fid)?;
+    if f.chan != chan(&PIPE) || !valid_name(name) {
+        return Err(DOS_ERR_INVALID_ARG);
+    }
+    let c = msg::open_channel(doskrnl_sv_pipe::post(f.sfid)?)?;
+    doskrnl_sv_srv::publish(name, c)
+}
+
+/// DosMount: mounts the channel fid names in \srv\ at dst.
+pub fn mount(ns: &mut Namespace, fid: DosFid, dst: &str, mode: u32, args: &[u8]) -> Result<(), DosStatus> {
+    let f = ns.io.fids.get(fid)?;
+    if f.chan != chan(&SRV) {
+        return Err(DOS_ERR_INVALID_ARG);
+    }
+    let c = doskrnl_sv_srv::channel(f.sfid)?;
+    ns.mount(c, dst, mode, args)
+}
+
 fn handle(p: &Process, h: u64) -> Result<Handle, DosStatus> {
     p.state.lock().get(h)
 }
@@ -160,6 +219,34 @@ fn startup(va: u64) -> Result<Startup, DosStatus> {
 
 fn dispatch(p: &Arc<Process>, nr: u32, a: [u64; 6]) -> Result<(), DosStatus> {
     match nr {
+        DOS_SYS_MOUNT => {
+            if p.caps & DOS_CAP_MOUNT == 0 {
+                return Err(DOS_ERR_ACCESS);
+            }
+            let dst = user_str(a[1], a[2], PATH_MAX)?;
+            if a[5] as usize > PATH_MAX {
+                return Err(DOS_ERR_INVALID_ARG);
+            }
+            let args = read_user(a[4], a[5] as usize)?;
+            mount(&mut p.state.lock().ns, a[0] as u32, &dst, a[3] as u32, &args)
+        }
+        DOS_SYS_POST_SRV => {
+            let name = user_str(a[0], a[1], PATH_MAX)?;
+            post_srv(&p.state.lock().ns, &name, a[2] as u32)
+        }
+        DOS_SYS_PIPE => {
+            if a[2] as u32 != DOS_PIPE_STREAM {
+                return Err(DOS_ERR_UNSUPPORTED);
+            }
+            let mut st = p.state.lock();
+            let (x, y) = pipe(&mut st.ns)?;
+            let r = write_user(a[0], &x.to_le_bytes()).and_then(|_| write_user(a[1], &y.to_le_bytes()));
+            if r.is_err() {
+                let _ = st.ns.clunk(x);
+                let _ = st.ns.clunk(y);
+            }
+            r
+        }
         DOS_SYS_BIND => {
             let src = user_str(a[0], a[1], PATH_MAX)?;
             let dst = user_str(a[2], a[3], PATH_MAX)?;
@@ -369,8 +456,7 @@ fn dispatch(p: &Arc<Process>, nr: u32, a: [u64; 6]) -> Result<(), DosStatus> {
             cpu().get_random(&mut b)?;
             write_user(a[0], &b)
         }
-        // Pipes, srv posting, mounting by fid and drivers arrive in Slice 4.
-        DOS_SYS_MOUNT | DOS_SYS_POST_SRV | DOS_SYS_PIPE | DOS_SYS_LOAD_DRIVER | DOS_SYS_UNLOAD_DRIVER => Err(DOS_ERR_UNSUPPORTED),
+        // Drivers arrive with doskrnl-drv.
         _ => Err(DOS_ERR_UNSUPPORTED),
     }
 }

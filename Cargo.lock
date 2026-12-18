@@ -90,6 +90,12 @@ dependencies = [
  "doskrnl-msg",
  "doskrnl-ns",
  "doskrnl-ps",
+ "doskrnl-sv-dev",
+ "doskrnl-sv-env",
+ "doskrnl-sv-pipe",
+ "doskrnl-sv-proc",
+ "doskrnl-sv-srv",
+ "doskrnl-sv-vol",
 ]
 
 [[package]]
@@ -202,10 +208,21 @@ dependencies = [
 [[package]]
 name = "doskrnl-sv-dev"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "doskrnl-hal-core",
+ "doskrnl-msg",
+]
 
 [[package]]
 name = "doskrnl-sv-env"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "doskrnl-msg",
+]
 
 [[package]]
 name = "doskrnl-sv-net"
@@ -214,18 +231,42 @@ version = "0.1.0"
 [[package]]
 name = "doskrnl-sv-pipe"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "doskrnl-msg",
+]
 
 [[package]]
 name = "doskrnl-sv-proc"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "doskrnl-ke-ts",
+ "doskrnl-msg",
+ "doskrnl-ps",
+]
 
 [[package]]
 name = "doskrnl-sv-srv"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "doskrnl-msg",
+]
 
 [[package]]
 name = "doskrnl-sv-vol"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "doskrnl-ke-ts",
+ "doskrnl-msg",
+ "doskrnl-ns",
+]
 
 [[package]]
 name = "sdk-kdrv"

@@ -4,6 +4,7 @@
 //! cores, reported over the early console for test-qemu.
 
 use alloc::boxed::Box;
+use alloc::format;
 use alloc::string::String;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::Arc;
@@ -14,19 +15,22 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use base_abi::{
-    DOS_BIND_REPLACE, DOS_CAP_ALL, DOS_ERR_ACCESS, DOS_ERR_NOT_FOUND, DOS_ERR_UNSUPPORTED, DOS_INVALID_FID,
-    DOS_NS_SHARE, DOS_OK, DOS_OP_READ, DOS_WAIT_PRIVATE, DosCompletion, DosStatus, MT_KIND_DLL, MT_KIND_EXE,
+    DOS_BIND_REPLACE, DOS_CAP_ALL, DOS_ERR_ACCESS, DOS_ERR_BROKEN_PIPE, DOS_ERR_NOT_FOUND, DOS_ERR_UNSUPPORTED,
+    DOS_INVALID_FID, DOS_NS_SHARE, DOS_OK, DOS_OP_READ, DOS_WAIT_PRIVATE, DosCompletion, DosStatus, MT_KIND_DLL,
+    MT_KIND_EXE,
 };
 use base_bootabi::{BOOT_ABI_VERSION, BootInfo, BootMemoryKind, BootMemoryRegion, HHDM_BASE, KERNEL_VIRT_BASE, MMIO_BASE};
-use base_proto::{ClientId, QID_DIR, QID_FILE, Qid, ReqCtx, Server, Stat, WalkResult};
+use base_proto::{ClientId, OREAD, ORDWR, QID_DIR, QID_FILE, Qid, ReqCtx, Server, Stat, WalkResult};
 use doskrnl_hal_core::{EarlyConsole, HalCpuCore, Irql, PhysAddr, VirtAddr, set_cpu};
 use doskrnl_hal_cpu_amd64::{self as hal, CPU, SyscallFrame, TrapFrame, paging};
 use doskrnl_hal_plat_vm::{Console, Uart16550};
 use doskrnl_ke_ts as ts;
 use doskrnl_ke_vm as vm;
 use doskrnl_msg::{self as msg, ChannelId, Endpoint, KERNEL, Served};
-use doskrnl_ns::Namespace;
-use doskrnl_ps::{self as ps, Startup};
+use doskrnl_ns::{DosFid, Namespace};
+use doskrnl_ps::{self as ps, Process, Startup};
+
+use crate::syscall;
 
 struct Out<'a>(&'a dyn EarlyConsole);
 
@@ -399,6 +403,9 @@ global_asm!(
     "mtdos_usertest_start:",
     "mov r12, rdi",
     "mov r13, rsi",
+    // argc 2: spin in DosQueryTime(NULL, NULL) until killed.
+    "cmp dword ptr [r12 + 20], 2",
+    "je 40f",
     // 1: startup info: version, argc, argv[0] == "test".
     "mov edi, 1",
     "cmp dword ptr [r12], 1",
@@ -499,6 +506,12 @@ global_asm!(
     "mov eax, 29",
     "syscall",
     "jmp 31b",
+    "40:",
+    "xor edi, edi",
+    "xor esi, esi",
+    "mov eax, 37",
+    "syscall",
+    "jmp 40b",
     ".global mtdos_usertest_end",
     "mtdos_usertest_end:",
     ".popsection",
@@ -551,18 +564,206 @@ fn test_elf(kind: u32, code: &[u8]) -> Vec<u8> {
     b
 }
 
-fn user_process() -> Result<i32, DosStatus> {
-    ps::load_dosdll(&test_elf(MT_KIND_DLL, user_code()))?;
+// Runs the test exe with argv under a kernel process owning ns.
+fn spawn_test(mut ns: Namespace, argv: &[&str]) -> Result<Arc<Process>, DosStatus> {
     let exe: &'static [u8] = Vec::leak(test_elf(MT_KIND_EXE, &[0x0f, 0x0b]));
     let chan = msg::open_channel(Arc::new(Served::new(OneFile::new("test.exe", exe))))?;
-    let mut ns = Namespace::new(KERNEL);
     ns.mount(chan, "\\t", DOS_BIND_REPLACE, b"")?;
     let (fid, _) = ns.walk("\\t\\test.exe")?;
-    ns.open(fid, base_proto::OREAD)?;
+    ns.open(fid, OREAD)?;
     let k = ps::kernel_process(ns)?;
-    let s = Startup { flags: 0, argv: vec![b"test".to_vec()], cwd: String::new(), std: [DOS_INVALID_FID; 3] };
+    let argv = argv.iter().map(|a| a.as_bytes().to_vec()).collect();
+    let s = Startup { flags: 0, argv, cwd: String::new(), std: [DOS_INVALID_FID; 3] };
     let (_, child) = ps::create_process(&k, fid, &s, DOS_NS_SHARE, DOS_CAP_ALL)?;
+    Ok(child)
+}
+
+fn user_process() -> Result<i32, DosStatus> {
+    ps::load_dosdll(&test_elf(MT_KIND_DLL, user_code()))?;
+    let child = spawn_test(Namespace::new(KERNEL), &["test"])?;
     ps::wait_process(&child, 5_000_000_000)
+}
+
+// Phase 1's built-in servers (doskrnl-design.md §8), mounted in the
+// kernel's namespace.
+fn servers() -> Result<Namespace, DosStatus> {
+    let srv = msg::open_channel(doskrnl_sv_srv::endpoint())?;
+    let pipe = msg::open_channel(doskrnl_sv_pipe::endpoint())?;
+    syscall::SRV.store(srv.0, Ordering::Release);
+    syscall::PIPE.store(pipe.0, Ordering::Release);
+    let mut ns = Namespace::new(KERNEL);
+    ns.mount(srv, "\\srv", DOS_BIND_REPLACE, b"")?;
+    ns.mount(pipe, "\\pipe", DOS_BIND_REPLACE, b"")?;
+    let others = [
+        ("\\proc", doskrnl_sv_proc::endpoint()),
+        ("\\env", doskrnl_sv_env::endpoint()),
+        ("\\vol", doskrnl_sv_vol::endpoint()),
+        ("\\dev", doskrnl_sv_dev::endpoint()),
+    ];
+    for (path, ep) in others {
+        ns.mount(msg::open_channel(ep)?, path, DOS_BIND_REPLACE, b"")?;
+    }
+    Ok(ns)
+}
+
+// \env\ follows processes: a child gets a copy of its parent's.
+struct Hooks;
+
+impl ps::ProcessHook for Hooks {
+    fn spawned(&self, parent: ClientId, child: ClientId) {
+        doskrnl_sv_env::fork(parent, child);
+    }
+    fn exited(&self, client: ClientId) {
+        doskrnl_sv_env::free(client);
+    }
+}
+
+static HOOKS: Hooks = Hooks;
+
+// COM1 has no interrupt routed: poll it every tick for \dev\cons.
+fn console_poller(_: usize) {
+    let u = uart();
+    loop {
+        let mut b = [0u8; 64];
+        let mut n = 0;
+        while n < b.len() {
+            let Some(c) = u.try_read_byte() else {
+                break;
+            };
+            b[n] = c;
+            n += 1;
+        }
+        if n > 0 {
+            doskrnl_sv_dev::input(&b[..n]);
+        }
+        ts::sleep(10_000_000);
+    }
+}
+
+fn read_file(n: &mut Namespace, path: &str) -> Result<Vec<u8>, DosStatus> {
+    let (f, _) = n.walk(path)?;
+    let r = n.open(f, OREAD).and_then(|_| n.read(f, 0, 512));
+    n.clunk(f)?;
+    r
+}
+
+// Starts an async read of fid that must not complete yet, runs poke, and
+// returns what the read then got.
+fn read_later(n: &Namespace, fid: DosFid, poke: impl FnOnce()) -> Result<Vec<u8>, DosStatus> {
+    let f = n.io.fids.get(fid)?;
+    let tag = ts::ring_reserve()?;
+    if let Err(e) = msg::read_async(f.chan, n.client, f.sfid, 0, 64, tag, 5, 0) {
+        ts::ring_cancel(tag);
+        return Err(e);
+    }
+    let mut out = [DosCompletion { tag: 0, op: 0, flags: 0, status: 0, user_data: 0, bytes: 0, reserved: 0 }; 1];
+    if ts::wait_many(&mut out, 0) != Err(base_abi::DOS_ERR_TIMEOUT) {
+        return Err(DOS_ERR_ACCESS);
+    }
+    poke();
+    if ts::wait_many(&mut out, 2_000_000_000)? != 1 || out[0].status != DOS_OK {
+        return Err(out[0].status);
+    }
+    Ok(msg::take_bounce(ts::current(), tag).map(|b| b.data).unwrap_or_default())
+}
+
+fn dev_ok(boot: &Namespace) -> Result<bool, DosStatus> {
+    let mut n = boot.child(ClientId(5), DOS_NS_SHARE)?;
+    let zero = read_file(&mut n, "\\dev\\zero")? == [0; 512];
+    let null = read_file(&mut n, "\\dev\\null")?.is_empty();
+    let (c, _) = n.walk("\\dev\\cons")?;
+    n.open(c, ORDWR)?;
+    let line = read_later(&n, c, || doskrnl_sv_dev::input(b"typed\r"))?;
+    Ok(zero && null && line == b"typed\n")
+}
+
+fn pipe_ok(boot: &Namespace) -> Result<bool, DosStatus> {
+    let mut n = boot.child(ClientId(6), DOS_NS_SHARE)?;
+    let (a, b) = syscall::pipe(&mut n)?;
+    n.write(a, 0, b"ping")?;
+    let ping = n.read(b, 0, 64)? == b"ping";
+    let pong = read_later(&n, a, || {
+        let _ = n.write(b, 0, b"pong");
+    })? == b"pong";
+    n.clunk(a)?;
+    let eof = n.read(b, 0, 64)?.is_empty() && n.write(b, 0, b"x") == Err(DOS_ERR_BROKEN_PIPE);
+    n.clunk(b)?;
+    Ok(ping && pong && eof)
+}
+
+static WORKER: ts::Mutex<Option<(Namespace, DosFid)>> = ts::Mutex::new(16, None);
+
+// A Ring 3 server in miniature: serves OneFile over its end of a posted
+// pipe until the pipe goes.
+fn post_worker(_: usize) {
+    let Some((n, fid)) = WORKER.lock().take() else {
+        return;
+    };
+    let mut srv = OneFile::new("hello", HELLO);
+    let mut buf: Vec<u8> = Vec::new();
+    while let Ok(d) = n.read(fid, 0, 4096) {
+        if d.is_empty() {
+            return;
+        }
+        buf.extend_from_slice(&d);
+        while buf.len() >= 4 {
+            let size = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+            if buf.len() < size {
+                break;
+            }
+            let req: Vec<u8> = buf.drain(..size).collect();
+            let r = msg::serve(&mut srv, ReqCtx { client: KERNEL, tag: 0 }, &req);
+            if n.write(fid, 0, &r).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+fn post_ok(boot: &Namespace) -> Result<bool, DosStatus> {
+    let mut n = boot.child(ClientId(7), DOS_NS_SHARE)?;
+    let (a, b) = syscall::pipe(&mut n)?;
+    let mut w = boot.child(ClientId(8), DOS_NS_SHARE)?;
+    let wa = w.adopt(&n, a)?;
+    n.clunk(a)?;
+    *WORKER.lock() = Some((w, wa));
+    ts::spawn(post_worker, 0)?;
+    syscall::post_srv(&n, "hello", b)?;
+    n.clunk(b)?;
+    let (s, _) = n.walk("\\srv\\hello")?;
+    let r = syscall::mount(&mut n, s, "\\posted", DOS_BIND_REPLACE, b"");
+    n.clunk(s)?;
+    r?;
+    Ok(read_hello(&mut n, "\\posted\\hello")? == HELLO)
+}
+
+fn env_vol_ok(boot: &Namespace) -> Result<bool, DosStatus> {
+    let mut n = boot.child(ClientId(9), DOS_NS_SHARE)?;
+    let (d, _) = n.walk("\\env")?;
+    let (f, _, _) = n.create(d, "path", ORDWR, QID_FILE)?;
+    n.write(f, 0, b"C:\\bin")?;
+    doskrnl_sv_env::fork(ClientId(9), ClientId(10));
+    let mut m = boot.child(ClientId(10), DOS_NS_SHARE)?;
+    let env = read_file(&mut m, "\\env\\path")? == b"C:\\bin";
+    let c = msg::open_channel(Arc::new(Served::new(OneFile::new("README.TXT", HELLO))))?;
+    m.mount(c, "C:\\", DOS_BIND_REPLACE, b"")?;
+    let v = read_file(&mut m, "\\vol\\")?;
+    Ok(env && Stat::decode(&v)?.0.name() == "C")
+}
+
+fn proc_ok(boot: &Namespace) -> Result<bool, DosStatus> {
+    let child = spawn_test(boot.child(ClientId(11), DOS_NS_SHARE)?, &["test", "spin"])?;
+    let mut n = boot.child(ClientId(12), DOS_NS_SHARE)?;
+    let dir = format!("\\proc\\{}\\", child.pid);
+    let status = read_file(&mut n, &format!("{dir}status"))?;
+    let mem = read_file(&mut n, &format!("{dir}mem"))?;
+    let (f, _) = n.walk(&format!("{dir}ctl"))?;
+    n.open(f, base_proto::OWRITE)?;
+    n.write(f, 0, b"kill\n")?;
+    n.clunk(f)?;
+    let code = ps::wait_process(&child, 2_000_000_000)?;
+    let mapped = core::str::from_utf8(&mem).ok().and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok());
+    Ok(status == format!("{} 0 test running 1\n", child.pid).as_bytes() && mapped.is_some_and(|m| m > 0) && code == -1)
 }
 
 pub fn run(info: &'static BootInfo) {
@@ -621,6 +822,10 @@ pub fn run(info: &'static BootInfo) {
         let _ = writeln!(o, "vm: error {e}");
         return;
     }
+    // From here on the console lives as long as the kernel: \dev\cons
+    // writes to it.
+    let con: &'static Console = Box::leak(Box::new(con));
+    let mut o = Out(con.get());
     let _ = writeln!(o, "vm: {} MiB free", vm::free_pages() / 256);
     if heap_ok() {
         let _ = writeln!(o, "vm: heap ok");
@@ -681,6 +886,36 @@ pub fn run(info: &'static BootInfo) {
         }
         r => {
             let _ = writeln!(o, "ps: user process {r:?}");
+        }
+    }
+
+    doskrnl_sv_dev::set_console(con.get());
+    ps::set_process_hook(&HOOKS);
+    let boot = match servers() {
+        Ok(ns) => ns,
+        Err(e) => {
+            let _ = writeln!(o, "sv: error {e}");
+            return;
+        }
+    };
+    if ts::spawn(console_poller, 0).is_err() {
+        let _ = writeln!(o, "sv: no console poller");
+    }
+    let checks: [(&str, fn(&Namespace) -> Result<bool, DosStatus>); 5] = [
+        ("dev", dev_ok),
+        ("pipe", pipe_ok),
+        ("srv post", post_ok),
+        ("env vol", env_vol_ok),
+        ("proc", proc_ok),
+    ];
+    for (name, f) in checks {
+        match f(&boot) {
+            Ok(true) => {
+                let _ = writeln!(o, "sv: {name} ok");
+            }
+            r => {
+                let _ = writeln!(o, "sv: {name} {r:?}");
+            }
         }
     }
     let _ = writeln!(o, "doskrnl halted");

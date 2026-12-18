@@ -61,6 +61,14 @@ impl Vads {
         self.overlapping(a, b).is_empty()
     }
 
+    /// (bytes taken by VADs, bytes of them that are views).
+    pub fn usage(&self) -> (usize, usize) {
+        self.map.values().fold((0, 0), |(all, views), v| match v.kind {
+            Kind::Reserved => (all + v.len, views),
+            Kind::View { .. } => (all + v.len, views + v.len),
+        })
+    }
+
     pub fn within_reserved(&self, a: usize, b: usize) -> bool {
         matches!(self.at(a), Some((s, v)) if matches!(v.kind, Kind::Reserved) && b <= s + v.len)
     }

@@ -5,7 +5,7 @@
 
 mod wire;
 
-pub use wire::{Header, Msg, decode, encode, twalk};
+pub use wire::{Header, Msg, decode, dir_read, encode, twalk, valid_name};
 
 use base_abi::{DOS_ERR_INVALID_ARG, DOS_ERR_UNSUPPORTED, DosStatus};
 

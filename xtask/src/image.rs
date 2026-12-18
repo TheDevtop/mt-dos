@@ -37,6 +37,10 @@ pub fn build_elf(root: &Path, ws: &Path, arch: &str, pkg: &str, script: &str, ki
     let ld = format!("-Clink-arg=-T{}", root.join("tgt").join(script).display());
     let mut c = cargo(ws);
     c.args(["rustc", "-q", "-Zjson-target-spec"]).args(BUILD_STD).arg("--target").arg(&spec);
+    // Unoptimized frames are several KiB each (base_proto::decode: 5.5),
+    // too much for 16 KiB kernel stacks once messages nest. Debug
+    // assertions stay on.
+    c.args(["--config", "profile.dev.opt-level=1"]);
     c.args(["-p", pkg, kind, "--", &ld]);
     run(&mut c)
 }
@@ -188,7 +192,7 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
 }
 
 // What the boot must print, in order.
-const EXPECT: [&str; 21] = [
+const EXPECT: [&str; 26] = [
     "MT-DOS boot ok",
     "doskrnl ok",
     "hal: gdt idt ok",
@@ -209,6 +213,11 @@ const EXPECT: [&str; 21] = [
     "msg: async reply ok",
     "msg: async read ok",
     "ps: user process ok",
+    "sv: dev ok",
+    "sv: pipe ok",
+    "sv: srv post ok",
+    "sv: env vol ok",
+    "sv: proc ok",
     "doskrnl halted",
 ];
 

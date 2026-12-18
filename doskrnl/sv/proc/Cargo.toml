@@ -4,3 +4,8 @@ version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
+base-abi = { path = "../../../base/abi" }
+base-proto = { path = "../../../base/proto" }
+doskrnl-ke-ts = { path = "../../ke/ts" }
+doskrnl-msg = { path = "../../msg" }
+doskrnl-ps = { path = "../../ps" }

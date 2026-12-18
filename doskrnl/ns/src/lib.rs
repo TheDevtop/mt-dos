@@ -12,7 +12,7 @@ mod path;
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -167,6 +167,34 @@ fn new_table(t: MountTable) -> Arc<Mutex<MountTable>> {
     Arc::new(Mutex::new(12, t))
 }
 
+// Each client's mount table, for servers such as \vol\ that answer per
+// client. Rank 46: a leaf, released before any table is locked.
+static TABLES: Mutex<BTreeMap<ClientId, Weak<Mutex<MountTable>>>> = Mutex::new(46, BTreeMap::new());
+
+fn register(client: ClientId, t: &Arc<Mutex<MountTable>>) {
+    let mut m = TABLES.lock();
+    m.retain(|_, w| w.strong_count() > 0);
+    m.insert(client, Arc::downgrade(t));
+}
+
+/// The drive letters client has mounted, in order.
+pub fn drives(client: ClientId) -> Vec<u8> {
+    let Some(t) = TABLES.lock().get(&client).and_then(Weak::upgrade) else {
+        return Vec::new();
+    };
+    let mut v: Vec<u8> = t
+        .lock()
+        .mounts
+        .keys()
+        .filter_map(|k| match k.root {
+            RootPrefix::Drive(d) => Some(d),
+            RootPrefix::System => None,
+        })
+        .collect();
+    v.dedup();
+    v
+}
+
 fn valid_name(s: &str) -> bool {
     !s.is_empty() && s != "." && s != ".." && s.len() <= STAT_NAME_MAX && !s.contains(['\\', '/', '\0'])
 }
@@ -202,7 +230,9 @@ struct Walked {
 impl Namespace {
     /// An empty namespace with cwd `\`.
     pub fn new(client: ClientId) -> Namespace {
-        Namespace { client, mounts: new_table(MountTable::default()), io: ProcessIoState::new() }
+        let mounts = new_table(MountTable::default());
+        register(client, &mounts);
+        Namespace { client, mounts, io: ProcessIoState::new() }
     }
 
     /// The namespace for a child process: the same table (DOS_NS_SHARE), a
@@ -216,6 +246,7 @@ impl Namespace {
             _ => return Err(DOS_ERR_INVALID_ARG),
         };
         let io = ProcessIoState { cwd: self.io.cwd.clone(), drive_cwds: self.io.drive_cwds.clone(), fids: FidTable::default() };
+        register(client, &mounts);
         Ok(Namespace { client, mounts, io })
     }
 
@@ -274,6 +305,14 @@ impl Namespace {
                 Err(e)
             }
         }
+    }
+
+    /// Adds a fid already opened with mode on chan's server, such as a pipe
+    /// end, and returns its number.
+    pub fn insert(&mut self, chan: ChannelId, sfid: u32, qid: Qid, iounit: u32, mode: u8) -> Result<DosFid, DosStatus> {
+        let max = msg::iounit(chan)?;
+        let iounit = if iounit == 0 { max } else { iounit.min(max) };
+        Ok(self.add(Fid { chan, sfid, qid, iounit, open: true, mode, expect_dir: false, union: None })?.0)
     }
 
     pub fn walk(&mut self, path: &str) -> Result<(DosFid, Qid), DosStatus> {
@@ -402,6 +441,7 @@ impl Namespace {
     /// if no other namespace shares it. The namespace is empty afterwards.
     pub fn close(&mut self) {
         let client = self.client;
+        TABLES.lock().remove(&client);
         for (_, f) in core::mem::take(&mut self.io.fids.fids) {
             let _ = msg::clunk(f.chan, client, f.sfid);
         }

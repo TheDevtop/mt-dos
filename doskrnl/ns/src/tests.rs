@@ -307,3 +307,23 @@ fn adopt_and_close() {
     assert!(m.upgrade().is_none());
     assert_eq!(n.walk("\\t\\Dir"), Err(DOS_ERR_NOT_FOUND));
 }
+
+#[test]
+fn drives_and_insert() {
+    let mut n = Namespace::new(ClientId(60));
+    let c = open_ram(sample());
+    n.mount(c, "D:\\", DOS_BIND_REPLACE, b"").unwrap();
+    n.mount(c, "c:\\x", DOS_BIND_REPLACE, b"").unwrap();
+    n.mount(c, "\\sys", DOS_BIND_REPLACE, b"").unwrap();
+    assert_eq!(drives(ClientId(60)), b"CD");
+    assert!(drives(ClientId(61)).is_empty());
+
+    let (f, _) = n.walk("D:\\Dir\\File.txt").unwrap();
+    let sfid = n.io.fids.get(f).unwrap().sfid;
+    let (g, _) = msg::walk(c, ClientId(60), sfid, &[]).unwrap();
+    let (qid, _) = msg::open(c, ClientId(60), g.unwrap(), 0).unwrap();
+    let h = n.insert(c, g.unwrap(), qid, 0, 0).unwrap();
+    assert_eq!(n.read(h, 0, 10).unwrap(), b"hello");
+    n.close();
+    assert!(drives(ClientId(60)).is_empty());
+}

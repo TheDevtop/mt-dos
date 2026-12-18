@@ -206,6 +206,11 @@ impl AddressSpace {
         Ok(())
     }
 
+    /// (address space claimed, of it mapped to frames), in bytes.
+    pub fn usage(&self) -> (usize, usize) {
+        self.vads.lock().usage()
+    }
+
     /// Maps the whole of ring section id read-write.
     pub fn map_ring(&self, id: u64) -> Result<(usize, usize), DosStatus> {
         let s = section::ring(id).ok_or(DOS_ERR_INVALID_ARG)?;

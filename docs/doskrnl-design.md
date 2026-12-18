@@ -59,7 +59,7 @@ In addition to all global rules in `mtdos-design.md`, `doskrnl.exe` and its Ring
 | `doskrnl-mm` | `BackingPager` | *(Phase 2 FS bridge)* | Reserved hook for unified page-cache paging (**4A**; unused in M1 per **13A**). |
 | `doskrnl-drv` | `EndpointPublisher` | `doskrnl-sv-srv` (wired in `doskrnl-ex`) | Publishes loaded `sys-*.sys` channel into `\srv\<name>`. |
 | `doskrnl-sv-dev` | `KdrvControlHook` | `doskrnl-drv` (wired in `doskrnl-ex`) | Exposes `\dev\kdrv\ctl` and `\dev\kdrv\<name>\stats`. |
-| `doskrnl-sv-dev` | `ConsoleInputHook` | `doskrnl-ex` (**22B**) | Merges `EarlyConsole` COM1 RX + `\srv\kbd0` bytes into `\dev\cons`. |
+| `doskrnl-ps` | `ProcessHook` | `doskrnl-ex` | Told of every process start and end: gives a child a copy of its parent's `\env\` and frees it on exit. |
 | `doskrnl-sv-net` | `NetDeviceHook` | `doskrnl-ex` (**24A**) | Connects NIC driver channels (`sys-virtio-net`, `sys-e1000e`, `sys-bcmgenet`, `udrv-*`) to `doskrnl-sv-net`. |
 | `doskrnl-sv-net` | `NetEngine` *(internal)* | `SmoltcpEngine` *(M1–M4)* | Encapsulates `smoltcp` (Option Y) for drop-in future replacement. |
 
@@ -182,13 +182,14 @@ pub fn cpu() -> &'static dyn HalCpuCore;
 | Rank | Subsystem Lock | Max `Irql` | Notes |
 | :--- | :--- | :--- | :--- |
 | `10` | Process / `ProcessIoState` | `Passive` | Outer syscall serialization |
-| `11` | `doskrnl-ps` thread registry | `Passive` | Held across spawn, so a new thread is registered before it can trap |
+| `11` | `doskrnl-ps` thread registry, `ProcessHook` slot | `Passive` | Held across spawn, so a new thread is registered before it can trap; the two are never held together |
 | `12` | `doskrnl-ns` `MountTable` | `Passive` | Snapshotted, never held across a message |
-| `15` | Built-in server state (`doskrnl_msg::Served`) | `Passive` | May call `doskrnl-msg`, never process or namespace locks |
+| `15` | Built-in server state (`doskrnl_msg::Served`, `\proc\` and `\vol\` fid tables) | `Passive` | May call `doskrnl-msg`, never process or namespace locks; `\proc\` and `\vol\` hold theirs only inside a call and read processes and mount tables without it |
 | `20` | `doskrnl-msg` channel, fid & tag tables | `Passive` | Never held across an endpoint call |
 | `30` | `doskrnl-drv` registry & unload drain | `Passive` | Quiesce waits outside held lower locks |
 | `40` | `doskrnl-mm` per-space VAD table | `Passive` | Calls down to `doskrnl-ke-vm` |
 | `45` | `doskrnl-mm` ring-id and `dos.dll` registries | `Passive` | Leaves: never held across anything |
+| `46` | `doskrnl-ns` client -> mount table registry | `Passive` | Leaf: released before the table is locked |
 | `50` | `doskrnl-ke-ts` scheduler runqueues & futex buckets | `Dispatch` | Short critical sections; may allocate |
 | `60` | `doskrnl-ke-vm` kernel heap | `Dispatch` | Never blocks or wakes threads |
 | `70` | `doskrnl-ke-vm` PFN database & page tables | `Dispatch` | Frame allocation/free |
@@ -240,7 +241,8 @@ pub fn cpu() -> &'static dyn HalCpuCore;
 * **Multi-client fids & tags (20A):** User processes never name server fids: `doskrnl-msg` allocates channel-unique `server_fid: u32`s and records each one's owning `ClientId` (mount roots belong to `KERNEL`, `ClientId(0)`); `doskrnl-ns` maps each `DosFid` to `(channel, server_fid)`. Tags are channel-unique `server_tag: u16`s (up to 65,534 in flight per channel); an async request's client tag is its completion-ring slot tag, mapped `(client, client_tag)` -> `server_tag` for `DosFlush`. Every request carries `ReqCtx { client, tag: server_tag }`.
 * **Async completion (17A):** On reply, an async request becomes a `DosCompletion` (`op` = `DOS_OP_READ`/`DOS_OP_WRITE`) in the submitting thread's ring; `Rread` data waits in a bounce buffer (`take_bounce`) together with the user destination address.
 * **Ordered `Tflush` (20A):** Guarantees the in-flight request `old_tag` settles (normal reply or `Rerror(DOS_ERR_CANCELLED)`) *before* `Rflush` completes.
-* **Ring 0 vs Ring 3 targets:** Direct dispatch for Ring 0 built-in servers / `sys-*.sys`; bounded queue + pipe wake for Ring 3 `udrv-*.exe` servers published via `DosPostSrv` (**15A**).
+* **Blocking servers:** `Served` parks a request its server answers with `DOS_ERR_WOULD_BLOCK` and serves it again after every later request and every `Served::with` (how `\dev\` input arrives), answering it through `reply` once it no longer blocks. A `Tflush` of a parked request answers it `Rerror(DOS_ERR_CANCELLED)` before the `Rflush`.
+* **Ring 0 vs Ring 3 targets:** Direct dispatch for Ring 0 built-in servers / `sys-*.sys`; for Ring 3 `udrv-*.exe` servers published via `DosPostSrv` (**15A**), the posted pipe end is the endpoint: requests are queued into the pipe and the server's replies, written at its end, are split into messages and delivered through `reply`.
 * Enforces configurable bounds on `msize`, per-channel queues, and active tags to prevent trivial memory exhaustion.
 
 ### 5.3 Namespace Manager (`doskrnl-ns`, `#![forbid(unsafe_code)]`, Decision **19A**)
@@ -326,7 +328,7 @@ pub struct ProcessIoState {
 | `\vol\` | `doskrnl-sv-vol` (Ring 0) | Lists mounted `A:`–`Z:` roots for `ReqCtx::client`'s `MountTable` |
 | `\pipe\` | `doskrnl-sv-pipe` (Ring 0) | Full-duplex anonymous & named pipes |
 | `\net\` | `doskrnl-sv-net` (Ring 0) | Plan 9 TCP/IP tree (Option Y: `smoltcp`; loopback/stub in M1, **24A**) |
-| `\dev\` | `doskrnl-sv-dev` (Ring 0) | `null`, `zero`, `cons` (TX + merged COM1/`kbd0` RX, **22B**), `kdrv\ctl`, `kdrv\<name>\stats` |
+| `\dev\` | `doskrnl-sv-dev` (Ring 0) | `null`, `zero`, `cons` (TX + cooked COM1/`kbd0` RX, **22B**), `kdrv\ctl`, `kdrv\<name>\stats` |
 | `\lib\` | Union bound to `C:\lib\` | System shared DLL search tree (**27A**) |
 | `C:\` | `sys-fat.sys` (Ring 0 M1) | Shared GPT FAT32 boot & system volume (**23B**) |
 
@@ -342,6 +344,8 @@ pub struct ProcessIoState {
 * **`DosExitThread` teardown:** Thread traps into kernel; kernel switches off the thread's user space, unmaps its stack (and so its TLS block), records exit status (waking `DosWaitThread`). The last thread out closes the namespace, drops the handles and the address space, and wakes `DosWaitProcess`.
 * **`DosExitProcess`:** records the exit code and kills every other thread (`doskrnl-ke-ts` `kill`: its wait ends with `DOS_ERR_CANCELLED`); a killed thread exits at its next kernel boundary (syscall return or interrupt from Ring 3), never mid-kernel. A synchronous message call is not interrupted. A fault in Ring 3 exits the process with code `-1`.
 * **The kernel as parent:** `kernel_process(ns)` is pid 0 (`ClientId(0)`, `DOS_CAP_ALL`, no threads), the parent `doskrnl-ex` spawns `sm.exe` from.
+* **`ProcessHook`:** called outside any lock just before a child's first thread starts (`spawned(parent, child)`) and after its last thread exits (`exited(client)`). `doskrnl-ex` wires it to `\env\`.
+* **`kill(p, code)`** ends a process from outside (`\proc\<pid>\ctl`); each thread exits at its next kernel boundary, as with `DosExitProcess`. A process is named by its `argv[0]` and records its parent's pid.
 * **Syscall decoding** lives in `doskrnl-ex` (`syscall.rs`, the `SyscallHandler`): it copies user arguments in and results out through the HAL and calls `doskrnl-ns`, `doskrnl-mm`, `doskrnl-ps` and `doskrnl-ke-ts`. `ReqCtx::client` for a process is `ClientId(pid)`; its futexes are keyed by `(pid, va)`.
 
 ---
@@ -350,12 +354,12 @@ pub struct ProcessIoState {
 
 All `doskrnl-sv-*` crates are **`#![forbid(unsafe_code)]`** with zero cross-dependencies between siblings.
 
-* **`doskrnl-sv-srv` (`\srv\`):** Maps names to `ChannelId`s (kernel `sys-*.sys` endpoints or Ring 3 `DosPipe` endpoints posted via `DosPostSrv`, **15A**). Implements `EndpointPublisher`.
-* **`doskrnl-sv-proc` (`\proc\`):** `<pid>\status`, `<pid>\mem`, `<pid>\ctl` (kill/suspend).
-* **`doskrnl-sv-env` (`\env\`):** Key-value files scoped to `ReqCtx::client` process/group (**20A**).
-* **`doskrnl-sv-vol` (`\vol\`):** Lists mounted `RootPrefix::Drive` letters for `ReqCtx::client`'s `MountTable` (**20A**).
-* **`doskrnl-sv-dev` (`\dev\`):** `null`, `zero`, `cons` (writes to `EarlyConsole` TX / framebuffer; reads drain `ConsoleInputHook` merging `COM1` RX and `sys-ps2kbd.sys` `\srv\kbd0` bytes per **22B**), `kdrv\ctl`, `kdrv\<name>\stats` (`KdrvControlHook`).
-* **`doskrnl-sv-pipe` (`\pipe\`):** Full-duplex crossed bounded rings (default 64 KiB/dir, capped per-pipe buffer limit). Tree: `\pipe\new`, `\pipe\<id>\{a,b,ctl}`, `\pipe\named\<name>\{ctl,listen}`. `DosPipe` allocates a pair directly (works under `DOS_NS_CLEAN` and backs **15A** `DosPostSrv`). EOF on peer clunk after drain; `DOS_ERR_BROKEN_PIPE` on write to closed peer.
+* **`doskrnl-sv-srv` (`\srv\`):** Maps names to `ChannelId`s (kernel `sys-*.sys` endpoints or Ring 3 `DosPipe` endpoints posted via `DosPostSrv`, **15A**). A fid on a name is what `DosMount` takes (`DOS_CAP_MOUNT`); `Tremove` delists it. Implements `EndpointPublisher` once `doskrnl-drv` defines it.
+* **`doskrnl-sv-proc` (`\proc\`):** A directory per live process: `<pid>\status` (`<pid> <ppid> <name> <running|exiting> <threads>`), `<pid>\mem` (`<bytes of address space claimed> <bytes of it mapped>`), `<pid>\ctl` (takes `kill`; `suspend` is `DOS_ERR_UNSUPPORTED` in M1).
+* **`doskrnl-sv-env` (`\env\`):** Variables as files, a set per `ReqCtx::client` (**20A**), names case-sensitive, at most 64 KiB each. A child starts with a copy of its parent's set (`ProcessHook`).
+* **`doskrnl-sv-vol` (`\vol\`):** An empty file per drive letter in `ReqCtx::client`'s `MountTable` (**20A**), found through the `doskrnl-ns` client registry.
+* **`doskrnl-sv-dev` (`\dev\`):** `null`, `zero`, `cons`. `cons` writes go to the `EarlyConsole`; reads are cooked: typed bytes are echoed, backspace edits, a read returns at most one line, `^D` on an empty line is end of file. Bytes arrive through `doskrnl_sv_dev::input`, fed by a `doskrnl-ex` thread polling COM1 every tick (no IRQ routed yet) and later by `\srv\kbd0` (**22B**). `kdrv\ctl` and `kdrv\<name>\stats` (`KdrvControlHook`) arrive with `doskrnl-drv`.
+* **`doskrnl-sv-pipe` (`\pipe\`):** Full-duplex stream pipes, 64 KiB buffered per direction. Tree: `\pipe\new` (clone file: opening it makes a pipe, reading it gives the id) and `\pipe\<id>\{a,b}`. `DosPipe` attaches with `"new"` and opens both ends directly (works under `DOS_NS_CLEAN` and backs **15A** `DosPostSrv`). EOF once the peer end has no open fid (or is shut for writing) and is drained; `DOS_ERR_BROKEN_PIPE` on write to a closed peer. `DOS_PIPE_MSG`, `\pipe\<id>\ctl` and `\pipe\named\` are deferred.
 * **`doskrnl-sv-net` (`\net\`, Option Y / **24A**):**
   * Tree: `\net\ether0\*`, `\net\ipifc\*`, `\net\iproute`, `\net\arp`, `\net\cs`, `\net\tcp\*`, `\net\udp\*`.
   * Depends on `doskrnl-ke-vm` for packet/ring buffers and defines `NetDeviceHook` (wired in `doskrnl-ex`).
@@ -462,7 +466,7 @@ pub type DriverEntryFn = extern "C" fn(
 **M1 Out-of-Tree Ring 0 Drivers:**
 * **`sys-virtio-blk.sys` (31A):** Abstracts over both VirtIO-PCI (`amd64` QEMU) and VirtIO-MMIO (`aarch64` QEMU `virt`). Publishes `\srv\blk0`. Receives `cfg` (e.g., `transport=auto`) from Phase 1 boot bundle.
 * **`sys-fat.sys` (23B):** Talks to `\srv\blk0` via `open_channel`/`send_msg`. Includes a minimal `#![forbid(unsafe_code)]` MBR/GPT parser selecting the shared FAT32 ESP/`C:\` partition (or `part=<n>` from `cfg`/`attach_args`). Rejects reserved DOS names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with/without extension) and trailing dots/spaces (`DOS_ERR_INVALID_ARG`). Uses `query_time` for `mtime_ns`.
-* **`sys-ps2kbd.sys` (22B — `amd64` only, `boot = false`):** Loaded by `sm.exe` from `C:\drv\sys-ps2kbd.sys`. Uses scoped `port_read_u8`/`port_write_u8` (`0x60`/`0x64`) and `register_irq(1, ...)` (routed via MADT ISO in `doskrnl-hal-fw-acpi`). Translates Set 1 scancodes (Shift/Ctrl/Alt/Enter/Backspace) to UTF-8 in a bounded ring buffer and publishes `\srv\kbd0` (merged into `\dev\cons` by `ConsoleInputHook`). Fails probe gracefully if no i8042 exists.
+* **`sys-ps2kbd.sys` (22B — `amd64` only, `boot = false`):** Loaded by `sm.exe` from `C:\drv\sys-ps2kbd.sys`. Uses scoped `port_read_u8`/`port_write_u8` (`0x60`/`0x64`) and `register_irq(1, ...)` (routed via MADT ISO in `doskrnl-hal-fw-acpi`). Translates Set 1 scancodes (Shift/Ctrl/Alt/Enter/Backspace) to UTF-8 in a bounded ring buffer and publishes `\srv\kbd0` (fed into `\dev\cons` through `doskrnl_sv_dev::input`). Fails probe gracefully if no i8042 exists.
 
 ### 7.3 5-Step Unload Quiesce Protocol (`DosUnloadDriver`)
 
@@ -480,7 +484,7 @@ pub type DriverEntryFn = extern "C" fn(
 2. **Phase 0 (`doskrnl-ex`):** Initialize `doskrnl-hal-core` (`early_console` TX/RX up first) -> `doskrnl-ke-vm` (PFN DB from the `BootInfo` memory map, remove identity trampoline, reclaim `BootReclaimable`, start the heap; route page faults to it) -> `doskrnl-ke-ts` (`PerCpu`, scheduler, DPCs on the heap) -> `doskrnl-mm` -> `doskrnl-msg` -> `doskrnl-ns` -> `doskrnl-ps`.
 3. **Phase 1 (`doskrnl-ex`):**
    * Wire `SyscallHandler`.
-   * Initialize `doskrnl-drv` + built-in servers (`\proc\`, `\env\`, `\srv\`, `\vol\`, `\pipe\`, `\dev\`, `\net\`) and wire `EndpointPublisher`, `KdrvControlHook`, `ConsoleInputHook`, `NetDeviceHook`.
+   * Initialize `doskrnl-drv` + built-in servers (`\proc\`, `\env\`, `\srv\`, `\vol\`, `\pipe\`, `\dev\`, `\net\`), wire `EndpointPublisher`, `KdrvControlHook`, `ProcessHook`, `NetDeviceHook`, and start the console poller.
    * Load `sys-virtio-blk.sys` (`cfg = "transport=auto"`) and `sys-fat.sys` (`cfg = "blk=blk0;part=auto"`) from RAM `boot.bnd`.
    * Mount `C:\` via `doskrnl-ns` (`attach_args = ""`).
    * Cache `C:\lib\dos.dll` section; bind `\lib\` -> `C:\lib\` (snapshot bind).
