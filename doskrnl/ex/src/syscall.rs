@@ -25,6 +25,8 @@ use doskrnl_ps::{self as ps, Handle, Process, Startup};
 const PATH_MAX: usize = 4096;
 const IO_MAX: usize = 1024 * 1024;
 const ARGC_MAX: usize = 1024;
+// I/O ports one driver may be given.
+const PORTS_MAX: usize = 64;
 
 /// The \srv\ and \pipe\ channels, set at boot: DosMount, DosPostSrv
 /// and DosPipe use those servers whatever the caller's namespace holds.
@@ -456,7 +458,35 @@ fn dispatch(p: &Arc<Process>, nr: u32, a: [u64; 6]) -> Result<(), DosStatus> {
             cpu().get_random(&mut b)?;
             write_user(a[0], &b)
         }
-        // Drivers arrive with doskrnl-drv.
+        DOS_SYS_LOAD_DRIVER => {
+            if p.caps & DOS_CAP_LOAD_DRV == 0 {
+                return Err(DOS_ERR_ACCESS);
+            }
+            if a[2] as usize > IO_MAX || a[4] % 2 != 0 || a[4] as usize > PORTS_MAX * 2 {
+                return Err(DOS_ERR_INVALID_ARG);
+            }
+            let cfg = read_user(a[1], a[2] as usize)?;
+            let ports: Vec<u16> = read_user(a[3], a[4] as usize)?.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let bytes = {
+                let st = p.state.lock();
+                let f = st.ns.io.fids.get(a[0] as u32)?;
+                if !f.open || f.mode & 3 != base_proto::OREAD {
+                    return Err(DOS_ERR_ACCESS);
+                }
+                ps::read_all(&st.ns, a[0] as u32)?
+            };
+            let id = doskrnl_drv::load(&bytes, &cfg, &ports)?;
+            write_user(a[5], &id.to_le_bytes())
+        }
+        DOS_SYS_UNLOAD_DRIVER => {
+            if p.caps & DOS_CAP_LOAD_DRV == 0 {
+                return Err(DOS_ERR_ACCESS);
+            }
+            if a[1] as u32 & !DOS_UNLOAD_FORCE != 0 {
+                return Err(DOS_ERR_INVALID_ARG);
+            }
+            doskrnl_drv::unload(a[0] as u32, a[1] as u32 & DOS_UNLOAD_FORCE != 0)
+        }
         _ => Err(DOS_ERR_UNSUPPORTED),
     }
 }

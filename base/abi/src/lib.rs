@@ -54,6 +54,9 @@ pub const DOS_SHUT_READ: u32 = 1;
 pub const DOS_SHUT_WRITE: u32 = 2;
 pub const DOS_SHUT_BOTH: u32 = 3;
 
+// DosUnloadDriver flags.
+pub const DOS_UNLOAD_FORCE: u32 = 1 << 0;
+
 pub const DOS_WAIT_PRIVATE: u32 = 0;
 pub const DOS_WAIT_SHARED: u32 = 1;
 

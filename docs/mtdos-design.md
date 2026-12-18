@@ -378,7 +378,7 @@ Defined `n_type` tags (`base/abi`):
 * **`0x4D54_0002` (`MT_KIND_DLL`):** `abi_version: u32` (`1`), `flags: u32`.
 * **`0x4D54_0003` (`MT_KIND_SYS`):**
   * offset `0`: `kdrv_abi_version: u32` (MUST equal `KDRV_ABI_VERSION = 1`).
-  * offset `4`: `entry_offset: u64` (**packed unaligned LE**; offset from mapped image base to `mt_driver_entry`; emitted by linker script or post-link patcher, not a plain Rust `const`; MUST fall inside a `PF_R | PF_X` `PT_LOAD` segment).
+  * offset `4`: `entry_offset: u64` (**packed unaligned LE**; offset from mapped image base to `mt_driver_entry`; emitted by `tgt/sys.ld` between the driver's `.mtdrv.head` and `.mtdrv.tail`, not a plain Rust `const`; MUST fall inside a `PF_R | PF_X` `PT_LOAD` segment).
   * offset `12`: `flags: u32` (reserved `0` in M1).
   * offset `16`: `name_len: u16` + UTF-8 driver name bytes (no NUL).
 * **`0x4D54_0004` (`MT_KIND_KRNL`, 25A):** `boot_abi_version: u32` (`1`), `flags: u32` (reserved `0` in M1).
@@ -522,6 +522,7 @@ MT-DOS exposes a unified virtual hierarchy rooted at `\` alongside classic DOS d
 * **Namespace inheritance flags (`ns_flags`):** `DOS_NS_SHARE = 0`, `DOS_NS_COPY = 1`, `DOS_NS_CLEAN = 2`.
 * **Bind mode flags:** `DOS_BIND_REPLACE = 0`, `DOS_BIND_BEFORE = 1`, `DOS_BIND_AFTER = 2`, OR-able with `DOS_BIND_CREATE = 0x10` (`MCREATE` union-dir create flag).
 * **Pipe flags:** `DOS_PIPE_STREAM = 0`, `DOS_PIPE_MSG = 1`.
+* **Driver flags:** `DosLoadDriver` needs `DOS_CAP_LOAD_DRV` and takes the driver's allowed I/O ports as little-endian `u16`s in `ports`; `DosUnloadDriver` needs it too and takes `DOS_UNLOAD_FORCE = 1` in `flags`.
 * **Protection flags (`prot`):** `DOS_PROT_READ = 1`, `DOS_PROT_WRITE = 2`, `DOS_PROT_EXEC = 4`; `READ` required, `WRITE | EXEC` rejected.
 * **Trap ABI (`amd64`):** `rax` = `DOS_SYS_*`, arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9` (a `DosStr`/`DosBuf` takes two), `DosStatus` in `rax`; a call needing more than six words passes one pointer to an argument struct (`DOS_SYS_CREATE`: `DosCreateArgs`).
 * **Futex flags (18A):** `DOS_WAIT_PRIVATE = 0`, `DOS_WAIT_SHARED = 1` (reserved; returns `DOS_ERR_UNSUPPORTED` in M1).
@@ -671,7 +672,7 @@ DosStatus DosMapRing(uint64_t section_id, uint32_t flags,
 /* Time, Entropy & Dynamic Kernel Drivers (9C) */
 DosStatus DosQueryTime(uint64_t* out_mono_ns, uint64_t* out_unix_ns);
 DosStatus DosGetRandom(DosMutBuf out);
-DosStatus DosLoadDriver(DosFid sys_fid, DosBuf cfg, uint32_t* out_driver_id);
+DosStatus DosLoadDriver(DosFid sys_fid, DosBuf cfg, DosBuf ports, uint32_t* out_driver_id);
 DosStatus DosUnloadDriver(uint32_t driver_id, uint32_t flags);
 
 /* User-Mode Loader (Ldr*) & Minimal CRT Runtime (26B / 27A / 28A / 29A) */
@@ -744,7 +745,7 @@ D:\ fat1 replace part=1
 After kernel Phase 1 hands off to `C:\sys\sm.exe`:
 1. Parses `C:\cfg\drivers.toml`, `C:\cfg\mounts`, and (when networking is enabled) `C:\cfg\net.toml`.
 2. **Skips** `boot = true` entries (already loaded by Phase 1 from `boot.bnd`) and entries whose optional `arch` does not match the running architecture (**33A**).
-3. Loads non-boot `sys-*.sys` drivers (such as `sys-ps2kbd.sys` on `amd64`, **22B**) by opening their read-only `DosFid` and calling `DosLoadDriver(sys_fid, cfg, &mut id)`. If `sys-ps2kbd.sys` returns `DOS_ERR_NOT_FOUND`/`DOS_ERR_UNSUPPORTED` on headless hardware, log and continue.
+3. Loads non-boot `sys-*.sys` drivers (such as `sys-ps2kbd.sys` on `amd64`, **22B**) by opening their read-only `DosFid` and calling `DosLoadDriver(sys_fid, cfg, ports, &mut id)` (`ports`: the little-endian `u16` I/O ports from the entry's `ports = [...]`, e.g. `0x60`/`0x64`). If `sys-ps2kbd.sys` returns `DOS_ERR_NOT_FOUND`/`DOS_ERR_UNSUPPORTED` on headless hardware, log and continue.
 4. Spawns Ring 3 `udrv-*.exe` drivers (M2+) with `DOS_NS_CLEAN` namespaces and tight `cap_mask` (only `DOS_CAP_HW_ACCESS` when explicitly required, **16A** / **32A**).
 5. Mounts secondary volumes (`D:\`, `E:\`) from `C:\cfg\mounts` and restarts crashed Ring 3 servers.
 6. Launches `C:\sys\cmd.exe` and waits via `DosWaitProcess`.

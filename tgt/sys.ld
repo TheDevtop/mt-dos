@@ -20,7 +20,14 @@ SECTIONS
 
 	. = ALIGN(4096);
 	.rodata : { *(.rodata .rodata.*) } :rodata
-	.mtdrv : { KEEP(*(.mtdrv)) } :rodata :note
+	/* The MT_KIND_SYS note: the driver gives its head and tail, and the
+	   entry_offset between them is mt_driver_entry's link address, which
+	   with a link base of 0 is its offset from the image base. */
+	.mtdrv : ALIGN(8) {
+		KEEP(*(.mtdrv.head))
+		QUAD(DEFINED(mt_driver_entry) ? mt_driver_entry : 0)
+		KEEP(*(.mtdrv.tail))
+	} :rodata :note
 	.dynsym : { *(.dynsym) } :rodata
 	.dynstr : { *(.dynstr) } :rodata
 	.hash : { *(.hash) } :rodata

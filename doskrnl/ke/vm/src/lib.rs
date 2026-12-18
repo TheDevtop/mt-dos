@@ -16,7 +16,9 @@ use core::ptr;
 
 use base_abi::{DOS_ERR_EXISTS, DOS_ERR_INVALID_ARG, DOS_ERR_NO_MEM, DosStatus};
 use base_bootabi::{BootMemoryKind, BootMemoryRegion, HHDM_BASE, MMIO_BASE};
-use doskrnl_hal_core::{Irql, KSTACK_BASE, KSTACK_SIZE, KSTACK_SLOT, KSTACK_SLOTS, PhysAddr, Prot, SpinLock, VirtAddr, cpu};
+use doskrnl_hal_core::{
+    Irql, KSTACK_BASE, KSTACK_SIZE, KSTACK_SLOT, KSTACK_SLOTS, PhysAddr, Prot, SYS_BASE, SYS_SIZE, SpinLock, VirtAddr, cpu,
+};
 
 use frames::{Frames, PAGE};
 use heap::Pool;
@@ -199,7 +201,7 @@ pub fn dma_sync(va: VirtAddr, len: usize, to_device: bool) {
 pub unsafe fn map_mmio(pa: PhysAddr, len: usize) -> Result<VirtAddr, DosStatus> {
     let start = pa.0 & !(PAGE - 1);
     let end = pa.0.checked_add(len as u64).ok_or(DOS_ERR_INVALID_ARG)?.next_multiple_of(PAGE);
-    if len == 0 || end > KSTACK_BASE as u64 - MMIO_BASE {
+    if len == 0 || end > SYS_BASE as u64 - MMIO_BASE {
         return Err(DOS_ERR_INVALID_ARG);
     }
     let c = cpu();
@@ -234,6 +236,40 @@ pub unsafe fn unmap_mmio(va: VirtAddr, len: usize) {
             c.flush_tlb_page(VirtAddr(v));
         }
     }
+}
+
+/// Maps the frame pa at va in the sys-*.sys window.
+///
+/// # Safety
+/// va must be an unused page of the window that the caller owns, and pa a
+/// frame it owns.
+pub unsafe fn map_sys(va: VirtAddr, pa: PhysAddr, prot: Prot) -> Result<(), DosStatus> {
+    if va.0 < SYS_BASE || va.0 - SYS_BASE >= SYS_SIZE || va.0 % PAGE as usize != 0 {
+        return Err(DOS_ERR_INVALID_ARG);
+    }
+    let c = cpu();
+    let mut g = VM.lock();
+    let vm = g.as_mut().ok_or(DOS_ERR_NO_MEM)?;
+    let f = &mut vm.frames;
+    // SAFETY: the caller owns va and pa (contract above).
+    unsafe { c.map_page(vm.root, va, pa, prot, &mut || zeroed(f)) }
+}
+
+/// Unmaps va in the sys-*.sys window and returns the frame it mapped.
+///
+/// # Safety
+/// Nothing may use the page any more.
+pub unsafe fn unmap_sys(va: VirtAddr) -> Option<PhysAddr> {
+    if va.0 < SYS_BASE || va.0 - SYS_BASE >= SYS_SIZE {
+        return None;
+    }
+    let c = cpu();
+    let g = VM.lock();
+    let vm = g.as_ref()?;
+    // SAFETY: the caller is done with the page.
+    let pa = unsafe { c.unmap_page(vm.root, va) }?;
+    c.flush_tlb_page(va);
+    Some(pa)
 }
 
 /// A KSTACK_SIZE kernel stack with an unmapped guard below it.

@@ -9,7 +9,8 @@ memory and implements `GlobalAlloc`.
 ## Where
 
 - `lib.rs`: the PFN array placed in usable RAM, frame zeroing, page-table
-  calls, MMIO mapping, kernel stacks and the `GlobalAlloc` impl.
+  calls, MMIO mapping, the sys-*.sys window (`map_sys`, `unmap_sys`),
+  kernel stacks and the `GlobalAlloc` impl.
 - `heap.rs`: free-list links stored inside free blocks.
 
 ## Invariants

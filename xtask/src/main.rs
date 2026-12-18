@@ -167,7 +167,7 @@ fn main() -> ExitCode {
     };
     let errs = match cmd {
         "check-deps" => {
-            let mut errs = checkdeps(&crates);
+            let mut errs = checkdeps(&root, &crates);
             errs.extend(audit::check_deps(&root));
             errs
         }
@@ -256,10 +256,11 @@ fn parse(s: &str, dir: &Path) -> Option<Crate> {
     Some(Crate { name: name?, dir: dir.to_path_buf(), deps })
 }
 
-fn checkdeps(crates: &[Crate]) -> Vec<String> {
+fn checkdeps(root: &Path, crates: &[Crate]) -> Vec<String> {
     let mut errs = Vec::new();
     for c in crates {
-        let allowed: Vec<&str> = if c.dir.components().any(|p| p.as_os_str() == "drv") {
+        // The out-of-tree drivers under drv/, not doskrnl/drv.
+        let allowed: Vec<&str> = if c.dir.starts_with(root.join("drv")) {
             SYS_DEPS.to_vec()
         } else if c.name == "doskrnl-ex" {
             BASE.iter().chain(KRNL).copied().collect()

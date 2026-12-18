@@ -62,13 +62,13 @@ Complete slices strictly in order (**Slice 0 → Slice 6**):
 ### Slice 4 — Kernel Servers, Driver Loader & M1 `sys-*.sys` (Layers 3–4)
 - [x] Built-in `#![forbid(unsafe_code)]` servers: `doskrnl-sv-{srv,proc,env,vol,dev,pipe}` (incl. `ReqCtx::client` scoping in `\env\` & `\vol\`, `DosPostSrv` pipe-post support in `\srv\` **15A**, cooked `\dev\cons` fed from polled `COM1` RX **22B**, `ProcessHook` copying `\env\`, `DosPipe`/`DosPostSrv`/`DosMount` syscalls)
 - [x] `doskrnl-sv-net` (`NetEngine` trait + audited `smoltcp` 0.14 Option Y **24A** on a `127.0.0.1/8` loopback interface; Plan 9 `tcp`/`udp` conversations, `cs`, `ipifc`, `iproute`, `arp`; `xtask` crate/version/`unsafe`-count pinning)
-- [ ] `doskrnl-drv` (**9C** checks, packed LE `entry_offset`, `DriverId` resource & port-I/O allowlist tracker **22B**, $\text{W} \oplus \text{X}$ + guard pages, `flush_icache_range`, 5-step unload quiesce w/ `on_flush`, `KdrvControlHook` for `\dev\kdrv\`)
-- [ ] `doskrnl-ex` (Phase 0/1 boot order, `#[global_allocator]`, route page faults to `doskrnl-ke-vm`, wire `SyscallHandler`, `EndpointPublisher`, `KdrvControlHook`, `ProcessHook`, poller (COM1 + `\net\` ticks); load `boot.bnd` drivers, mount `C:\`, cache `C:\lib\dos.dll`, bind `\lib\`, reclaim `BootBundle`, spawn `C:\sys\sm.exe` read-only with `DOS_CAP_ALL`)
+- [x] `doskrnl-drv` (**9C** checks, packed LE `entry_offset` spliced by `tgt/sys.ld`, `DriverId` resource & port-I/O allowlist tracker **22B**, $\text{W} \oplus \text{X}$ + guard pages in the `SYS_BASE` window, `flush_icache_range`, 5-step unload quiesce w/ `on_flush`, `\dev\kdrv\` served by `doskrnl-drv`, driver client IPC remapped in `doskrnl-msg`, `DosLoadDriver`/`DosUnloadDriver`, test driver `sys-test.sys`)
+- [ ] `doskrnl-ex` (Phase 0/1 boot order, `#[global_allocator]`, route page faults to `doskrnl-ke-vm`, wire `SyscallHandler`, `EndpointPublisher`, `ProcessHook`, mount `\dev\kdrv`, poller (COM1 + `\net\` ticks); load `boot.bnd` drivers, mount `C:\`, cache `C:\lib\dos.dll`, bind `\lib\`, reclaim `BootBundle`, spawn `C:\sys\sm.exe` read-only with `DOS_CAP_ALL`)
 - [ ] `sdk/kdrv` (`export_kdrv!` bridging `base-proto` / `ReqCtx`)
 - [ ] Out-of-tree M1 drivers (static `compiler_builtins` + `#[panic_handler]`):
-  - [ ] `sys-virtio-blk.sys` (VirtIO-PCI on `amd64` + VirtIO-MMIO on `aarch64` **31A**)
+  - [ ] `sys-virtio-blk.sys` (VirtIO-PCI on `amd64` + VirtIO-MMIO on `aarch64` **31A**; brings HAL PCI config access and `HostApi` `pci_*`)
   - [ ] `sys-fat.sys` (channel IPC to `\srv\blk0`, minimal MBR/GPT parser for shared GPT FAT32 image **23B**, `query_time` `mtime_ns`, reserved DOS name rejection)
-  - [ ] `sys-ps2kbd.sys` (`amd64` only, `boot = false`, scoped port `0x60`/`0x64` + IRQ 1 via MADT ISO, Set 1 → UTF-8 → `\srv\kbd0` fed into `\dev\cons`, graceful probe failure on headless **22B**)
+  - [ ] `sys-ps2kbd.sys` (`amd64` only, `boot = false`, scoped port `0x60`/`0x64` + IRQ 1 via MADT ISO, Set 1 → UTF-8 → `\srv\kbd0` fed into `\dev\cons`, graceful probe failure on headless **22B**; brings IOAPIC routing, `register_irq` and `reply_msg` from DPCs)
 
 ### Slice 5 — `dos.dll` & `sdk-std`
 - [ ] `dosdll/{sys,rt,ldr,dll}` exporting full `dos.h` v1 (**14A**: incl. `DosWaitProcess`, `DosWaitThread`, `DosCloseHandle`, `DosSetCwd`/`DosGetCwd`, `DosWstat`, `DosMapRing`, `DosSetThreadPointer`, `DosPostSrv`, `DosReserveRange`, `desired_addr`/`len`, `cap_mask`) with zero `DT_NEEDED` and zero `PT_TLS`

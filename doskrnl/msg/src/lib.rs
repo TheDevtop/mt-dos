@@ -9,6 +9,7 @@
 
 extern crate alloc;
 
+mod client;
 mod serve;
 
 use alloc::collections::BTreeMap;
@@ -28,6 +29,7 @@ use base_proto::{
 };
 use doskrnl_ke_ts::{self as ts, Mutex, Tid};
 
+pub use client::{Reply, clunk_client, open_fids, send_client};
 pub use serve::{Served, serve};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -57,6 +59,8 @@ impl<E: Endpoint + ?Sized> Endpoint for &'static E {
 enum Kind {
     Sync { done: Arc<AtomicU32>, reply: Option<Vec<u8>> },
     Async { tid: Tid, ctag: u16, op: u8, user_data: u64, dest: u64 },
+    // A driver's own message: the reply goes to done with its tag, ctag.
+    Client { client: ClientId, ctag: u16, done: Reply, effect: client::Effect },
 }
 
 struct Pending {
@@ -75,6 +79,9 @@ struct Chan {
     next_tag: u16,
     // (submitting thread, its ring tag) -> server tag, for DosFlush.
     ctags: BTreeMap<(Tid, u16), u16>,
+    // A driver client's own fids and tags -> the channel's.
+    cfids: BTreeMap<(ClientId, u32), u32>,
+    dtags: BTreeMap<(ClientId, u16), u16>,
 }
 
 /// Read data held in the kernel until the submitting thread drains its
@@ -97,6 +104,7 @@ static STATE: Mutex<State> = Mutex::new(20, State { chans: BTreeMap::new(), next
 enum Done {
     Wake(Arc<AtomicU32>),
     Complete(Tid, DosCompletion),
+    Client(Reply, Vec<u8>),
 }
 
 /// Encodes m with tag, failing if it does not fit msize.
@@ -202,6 +210,12 @@ impl Chan {
                 }
                 done.push(Done::Complete(tid, c));
             }
+            Kind::Client { .. } => {
+                if let Some(Pending { kind: Kind::Client { client, ctag, done: f, effect }, .. }) = self.tags.remove(&tag) {
+                    let r = self.settle_client(tag, client, ctag, effect, reply);
+                    done.push(Done::Client(f, r));
+                }
+            }
         }
     }
 }
@@ -216,6 +230,7 @@ fn finish(done: Vec<Done>) {
             Done::Complete(tid, c) => {
                 let _ = ts::ring_complete(tid, c);
             }
+            Done::Client(f, r) => f(r),
         }
     }
 }
@@ -293,6 +308,8 @@ pub fn open_channel(ep: Arc<dyn Endpoint>) -> Result<ChannelId, DosStatus> {
             tags: BTreeMap::new(),
             next_tag: 0,
             ctags: BTreeMap::new(),
+            cfids: BTreeMap::new(),
+            dtags: BTreeMap::new(),
         };
         st.chans.insert(id, c);
         ChannelId(id)

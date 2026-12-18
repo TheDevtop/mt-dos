@@ -51,8 +51,9 @@ pub fn build_efi(root: &Path, triple: &str) -> Result<(), String> {
     run(&mut c)
 }
 
-/// MTDB v1: header, entries, then 4 KiB-aligned payloads.
-fn pack(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
+/// MTDB v1: header, entries, then 4 KiB-aligned payloads. Each file is
+/// (name, data, flags).
+fn pack(files: &[(&str, Vec<u8>, u32)]) -> Vec<u8> {
     let hdr = 32 + 88 * files.len();
     let mut off = hdr.next_multiple_of(4096);
     let mut b = vec![0u8; off];
@@ -60,10 +61,10 @@ fn pack(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
     b[4..8].copy_from_slice(&1u32.to_le_bytes());
     b[8..12].copy_from_slice(&(files.len() as u32).to_le_bytes());
     b[12..16].copy_from_slice(&(hdr as u32).to_le_bytes());
-    for (i, (name, data)) in files.iter().enumerate() {
+    for (i, (name, data, flags)) in files.iter().enumerate() {
         let e = 32 + 88 * i;
         b[e..e + 4].copy_from_slice(&1u32.to_le_bytes()); // SysDriver
-        b[e + 4..e + 8].copy_from_slice(&1u32.to_le_bytes()); // boot-critical
+        b[e + 4..e + 8].copy_from_slice(&flags.to_le_bytes());
         b[e + 8..e + 16].copy_from_slice(&(off as u64).to_le_bytes());
         b[e + 16..e + 24].copy_from_slice(&(data.len() as u64).to_le_bytes());
         b[e + 24..e + 26].copy_from_slice(&(name.len() as u16).to_le_bytes());
@@ -156,16 +157,18 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
     let drv = root.join("drv");
     build_efi(root, "x86_64-unknown-uefi")?;
     build_elf(root, root, "amd64", "doskrnl-ex", "krnl.ld", "--bins")?;
-    for p in ["sys-virtio-blk", "sys-fat"] {
+    for p in ["sys-virtio-blk", "sys-fat", "sys-test"] {
         build_elf(root, &drv, "amd64", p, "sys.ld", "--lib")?;
     }
 
     let out = root.join("target/mtdos-amd64");
     fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let dd = drv.join("target/amd64-unknown-mtdos/debug");
+    // sys-test.sys is for test-qemu's loader check, not boot-critical.
     let bnd = pack(&[
-        ("sys-virtio-blk.sys", read(&dd.join("libsys_virtio_blk.so"))?),
-        ("sys-fat.sys", read(&dd.join("libsys_fat.so"))?),
+        ("sys-virtio-blk.sys", read(&dd.join("libsys_virtio_blk.so"))?, MTDB_FLAG_BOOT_CRITICAL),
+        ("sys-fat.sys", read(&dd.join("libsys_fat.so"))?, MTDB_FLAG_BOOT_CRITICAL),
+        ("sys-test.sys", read(&dd.join("libsys_test.so"))?, 0),
     ]);
     let bnd_path = out.join("boot.bnd");
     fs::write(&bnd_path, &bnd).map_err(|e| format!("{}: {e}", bnd_path.display()))?;
@@ -191,8 +194,10 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
     Ok(disk_path)
 }
 
+const MTDB_FLAG_BOOT_CRITICAL: u32 = 1;
+
 // What the boot must print, in order.
-const EXPECT: [&str; 27] = [
+const EXPECT: [&str; 28] = [
     "MT-DOS boot ok",
     "doskrnl ok",
     "hal: gdt idt ok",
@@ -219,6 +224,7 @@ const EXPECT: [&str; 27] = [
     "sv: env vol ok",
     "sv: proc ok",
     "sv: net ok",
+    "drv: load unload ok",
     "doskrnl halted",
 ];
 
@@ -287,7 +293,7 @@ pub fn check_aarch64(root: &Path) -> Result<(), String> {
     for p in ["usr-sm", "usr-cmd"] {
         build_elf(root, root, "aarch64", p, "exe.ld", "--bins")?;
     }
-    for p in ["sys-virtio-blk", "sys-fat"] {
+    for p in ["sys-virtio-blk", "sys-fat", "sys-test"] {
         build_elf(root, &root.join("drv"), "aarch64", p, "sys.ld", "--lib")?;
     }
     Ok(())

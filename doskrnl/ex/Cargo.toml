@@ -13,6 +13,7 @@ bench = false
 base-abi = { path = "../../base/abi" }
 base-bootabi = { path = "../../base/bootabi" }
 base-proto = { path = "../../base/proto" }
+doskrnl-drv = { path = "../drv" }
 doskrnl-hal-core = { path = "../hal/core" }
 doskrnl-hal-fw-acpi = { path = "../hal/fw/acpi" }
 doskrnl-hal-plat-vm = { path = "../hal/plat/vm" }

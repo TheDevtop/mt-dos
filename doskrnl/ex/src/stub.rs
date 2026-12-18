@@ -15,11 +15,12 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use base_abi::{
-    DOS_BIND_REPLACE, DOS_CAP_ALL, DOS_ERR_ACCESS, DOS_ERR_BROKEN_PIPE, DOS_ERR_NOT_FOUND, DOS_ERR_UNSUPPORTED,
+    DOS_BIND_REPLACE, DOS_CAP_ALL, DOS_ERR_ACCESS, DOS_ERR_BAD_FORMAT, DOS_ERR_BROKEN_PIPE, DOS_ERR_BUSY,
+    DOS_ERR_NOT_FOUND, DOS_ERR_UNLOADING, DOS_ERR_UNSUPPORTED,
     DOS_INVALID_FID, DOS_NS_SHARE, DOS_OK, DOS_OP_READ, DOS_WAIT_PRIVATE, DosCompletion, DosStatus, MT_KIND_DLL,
     MT_KIND_EXE,
 };
-use base_bootabi::{BOOT_ABI_VERSION, BootInfo, BootMemoryKind, BootMemoryRegion, HHDM_BASE, KERNEL_VIRT_BASE, MMIO_BASE};
+use base_bootabi::{BOOT_ABI_VERSION, BootInfo, BootMemoryKind, BootMemoryRegion, Bundle, HHDM_BASE, KERNEL_VIRT_BASE, MMIO_BASE};
 use base_proto::{ClientId, OREAD, ORDWR, QID_DIR, QID_FILE, Qid, ReqCtx, Server, Stat, WalkResult};
 use doskrnl_hal_core::{EarlyConsole, HalCpuCore, Irql, PhysAddr, VirtAddr, set_cpu};
 use doskrnl_hal_cpu_amd64::{self as hal, CPU, SyscallFrame, TrapFrame, paging};
@@ -600,6 +601,7 @@ fn servers() -> Result<Namespace, DosStatus> {
         ("\\vol", doskrnl_sv_vol::endpoint()),
         ("\\dev", doskrnl_sv_dev::endpoint()),
         ("\\net", doskrnl_sv_net::endpoint()),
+        ("\\dev\\kdrv", doskrnl_drv::kdrv_endpoint()),
     ];
     for (path, ep) in others {
         ns.mount(msg::open_channel(ep)?, path, DOS_BIND_REPLACE, b"")?;
@@ -620,6 +622,27 @@ impl ps::ProcessHook for Hooks {
 }
 
 static HOOKS: Hooks = Hooks;
+
+// Drivers publish their endpoints in \srv\.
+struct Publisher;
+
+impl doskrnl_drv::EndpointPublisher for Publisher {
+    fn publish(&self, name: &str, chan: ChannelId) -> Result<(), DosStatus> {
+        doskrnl_sv_srv::publish(name, chan)
+    }
+    fn lookup(&self, name: &str) -> Option<ChannelId> {
+        doskrnl_sv_srv::lookup(name)
+    }
+    fn delist(&self, name: &str) {
+        doskrnl_sv_srv::delist(name)
+    }
+}
+
+static PUBLISHER: Publisher = Publisher;
+
+fn drv_log(name: &str, text: &str) {
+    let _ = writeln!(Out(&uart()), "{name}: {text}");
+}
 
 // Every tick: COM1, which has no interrupt routed, for \dev\cons, and
 // the TCP/IP stack's timers.
@@ -782,6 +805,37 @@ fn net_ok(boot: &Namespace) -> Result<bool, DosStatus> {
     Ok(got == b"over tcp")
 }
 
+// sys-test.sys from the boot bundle: loaded, read through \srv\test,
+// refused unload while mounted, forced out, gone.
+fn drv_ok(boot: &Namespace, info: &BootInfo) -> Result<bool, DosStatus> {
+    // SAFETY: the bootloader put the bundle in RAM, which the HHDM maps;
+    // nothing reclaims it yet.
+    let b = unsafe { core::slice::from_raw_parts((HHDM_BASE + info.boot_bundle_phys) as *const u8, info.boot_bundle_len as usize) };
+    let e = Bundle::parse(b).map_err(|_| DOS_ERR_BAD_FORMAT)?.find("sys-test.sys").ok_or(DOS_ERR_NOT_FOUND)?;
+    let id = doskrnl_drv::load(e.data, b"", &[])?;
+    let mut n = boot.child(ClientId(14), DOS_NS_SHARE)?;
+    let listed = read_file(&mut n, "\\dev\\kdrv\\ctl")? == format!("{id} sys-test running\n").as_bytes();
+    let (s, _) = n.walk("\\srv\\test")?;
+    let r = syscall::mount(&mut n, s, "\\tdrv", DOS_BIND_REPLACE, b"");
+    n.clunk(s)?;
+    r?;
+    let hello = read_file(&mut n, "\\tdrv\\hello")? == b"hello from a driver";
+    let stats = String::from_utf8(read_file(&mut n, "\\dev\\kdrv\\sys-test\\stats")?).map_err(|_| DOS_ERR_BAD_FORMAT)?;
+    let f: Vec<&str> = stats.split_whitespace().collect();
+    // The mount's root fid open, its State block in pool.
+    let held = f.len() == 7 && f[1] == "running" && f[3] == "1" && f[4] != "0";
+    let busy = doskrnl_drv::unload(id, false) == Err(DOS_ERR_BUSY);
+    let (c, _) = n.walk("\\dev\\kdrv\\ctl")?;
+    n.open(c, ORDWR)?;
+    let r = n.write(c, 0, format!("unload {id} force").as_bytes());
+    n.clunk(c)?;
+    r?;
+    let gone = read_file(&mut n, "\\tdrv\\hello") == Err(DOS_ERR_UNLOADING)
+        && n.walk("\\srv\\test").is_err()
+        && read_file(&mut n, "\\dev\\kdrv\\ctl")?.is_empty();
+    Ok(listed && hello && held && busy && gone)
+}
+
 fn proc_ok(boot: &Namespace) -> Result<bool, DosStatus> {
     let child = spawn_test(boot.child(ClientId(11), DOS_NS_SHARE)?, &["test", "spin"])?;
     let mut n = boot.child(ClientId(12), DOS_NS_SHARE)?;
@@ -922,6 +976,7 @@ pub fn run(info: &'static BootInfo) {
 
     doskrnl_sv_dev::set_console(con.get());
     ps::set_process_hook(&HOOKS);
+    doskrnl_drv::init(&PUBLISHER, drv_log);
     let boot = match servers() {
         Ok(ns) => ns,
         Err(e) => {
@@ -948,6 +1003,14 @@ pub fn run(info: &'static BootInfo) {
             r => {
                 let _ = writeln!(o, "sv: {name} {r:?}");
             }
+        }
+    }
+    match drv_ok(&boot, info) {
+        Ok(true) => {
+            let _ = writeln!(o, "drv: load unload ok");
+        }
+        r => {
+            let _ = writeln!(o, "drv: {r:?}");
         }
     }
     let _ = writeln!(o, "doskrnl halted");

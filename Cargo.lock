@@ -120,6 +120,16 @@ version = "0.1.0"
 [[package]]
 name = "doskrnl-drv"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-kabi",
+ "base-proto",
+ "base-rtl",
+ "doskrnl-hal-core",
+ "doskrnl-ke-ts",
+ "doskrnl-ke-vm",
+ "doskrnl-msg",
+]
 
 [[package]]
 name = "doskrnl-ex"
@@ -128,6 +138,7 @@ dependencies = [
  "base-abi",
  "base-bootabi",
  "base-proto",
+ "doskrnl-drv",
  "doskrnl-hal-core",
  "doskrnl-hal-cpu-aarch64",
  "doskrnl-hal-cpu-amd64",

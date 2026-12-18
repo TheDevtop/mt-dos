@@ -38,6 +38,16 @@ pub fn publish(name: &str, chan: ChannelId) -> Result<(), DosStatus> {
     SRV.with(|s| s.publish(name, chan))
 }
 
+/// The channel published as \srv\name.
+pub fn lookup(name: &str) -> Option<ChannelId> {
+    SRV.with(|s| s.names.get(name).copied())
+}
+
+/// Takes \srv\name away; fids on it find nothing from now on.
+pub fn delist(name: &str) {
+    SRV.with(|s| s.names.remove(name));
+}
+
 /// The channel published under the name sfid is on.
 pub fn channel(sfid: u32) -> Result<ChannelId, DosStatus> {
     SRV.with(|s| s.channel(sfid))

@@ -59,6 +59,11 @@ pub const KSTACK_SLOT: usize = 32 * 1024;
 pub const KSTACK_SIZE: usize = 16 * 1024;
 pub const KSTACK_SLOTS: usize = (1 << 39) / KSTACK_SLOT;
 
+/// sys-*.sys images, each between unmapped guard pages: the 512 GiB just
+/// below the stacks, so MMIO is limited to physical addresses below 62.5 TiB.
+pub const SYS_BASE: usize = KSTACK_BASE - SYS_SIZE;
+pub const SYS_SIZE: usize = 1 << 39;
+
 /// Page protection, mapped by each architecture to its own PTE bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Prot {

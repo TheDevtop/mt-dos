@@ -4,6 +4,7 @@ members = [
     "sys/fs/fat",
     "sys/hid/ps2kbd",
     "sys/st/vblk",
+    "sys/test",
 ]
 
 [profile.dev]

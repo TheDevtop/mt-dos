@@ -57,8 +57,7 @@ In addition to all global rules in `mtdos-design.md`, `doskrnl.exe` and its Ring
 | :--- | :--- | :--- | :--- |
 | `doskrnl-ke-ts` | `SyscallHandler` | `doskrnl-ex` | Routes trapped `Dos*` calls without `ke -> ps/ns/msg` edges. |
 | `doskrnl-mm` | `BackingPager` | *(Phase 2 FS bridge)* | Reserved hook for unified page-cache paging (**4A**; unused in M1 per **13A**). |
-| `doskrnl-drv` | `EndpointPublisher` | `doskrnl-sv-srv` (wired in `doskrnl-ex`) | Publishes loaded `sys-*.sys` channel into `\srv\<name>`. |
-| `doskrnl-sv-dev` | `KdrvControlHook` | `doskrnl-drv` (wired in `doskrnl-ex`) | Exposes `\dev\kdrv\ctl` and `\dev\kdrv\<name>\stats`. |
+| `doskrnl-drv` | `EndpointPublisher` | `doskrnl-sv-srv` (wired in `doskrnl-ex`) | Publishes a driver's channel as `\srv\<name>`, looks names up for `open_channel`, delists at unload. |
 | `doskrnl-ps` | `ProcessHook` | `doskrnl-ex` | Told of every process start and end: gives a child a copy of its parent's `\env\` and frees it on exit. |
 | `doskrnl-sv-net` | `NetDeviceHook` *(M2, with the first NIC)* | `doskrnl-ex` (**24A**) | Connects NIC driver channels (`sys-virtio-net`, `sys-e1000e`, `sys-bcmgenet`, `udrv-*`) to `doskrnl-sv-net`. |
 | `doskrnl-sv-net` | `NetEngine` *(internal)* | `SmoltcpEngine` *(M1–M4)* | Encapsulates `smoltcp` (Option Y) for drop-in future replacement. |
@@ -186,11 +185,12 @@ pub fn cpu() -> &'static dyn HalCpuCore;
 | `12` | `doskrnl-ns` `MountTable` | `Passive` | Snapshotted, never held across a message |
 | `15` | Built-in server state (`doskrnl_msg::Served`, `\proc\` and `\vol\` fid tables) | `Passive` | May call `doskrnl-msg`, never process or namespace locks; `\proc\` and `\vol\` hold theirs only inside a call and read processes and mount tables without it |
 | `20` | `doskrnl-msg` channel, fid & tag tables | `Passive` | Never held across an endpoint call |
-| `30` | `doskrnl-drv` registry & unload drain | `Passive` | Quiesce waits outside held lower locks |
+| `30` | `doskrnl-drv` registry & unload drain | `Passive` | Never held while driver code runs; quiesce waits outside held lower locks |
 | `40` | `doskrnl-mm` per-space VAD table | `Passive` | Calls down to `doskrnl-ke-vm` |
 | `45` | `doskrnl-mm` ring-id and `dos.dll` registries | `Passive` | Leaves: never held across anything |
 | `46` | `doskrnl-ns` client -> mount table registry | `Passive` | Leaf: released before the table is locked |
 | `50` | `doskrnl-ke-ts` scheduler runqueues & futex buckets | `Dispatch` | Short critical sections; may allocate |
+| `55` | `doskrnl-drv` per-driver resources (pool, MMIO, DMA, in-flight tags, vtable) | `Dispatch` | Leaf; may allocate. `HostApi` may be called from a DPC |
 | `60` | `doskrnl-ke-vm` kernel heap | `Dispatch` | Never blocks or wakes threads |
 | `70` | `doskrnl-ke-vm` PFN database & page tables | `Dispatch` | Frame allocation/free |
 | `80` | `doskrnl-hal-core` IRQ routing table | `Device` | Masks/dispatches vectors |
@@ -206,7 +206,7 @@ pub fn cpu() -> &'static dyn HalCpuCore;
 * Provides user page tables for `doskrnl-mm` (`new_space`, `map_user`, `unmap_user`, `free_space`) and whole frames (`alloc_frame`, `free_frame`, `frame_ptr`).
 * Allocates contiguous **DMA** buffers honoring `align`, `max_phys` (`DmaConstraints`), and cache maintenance (`clean_dcache_range` / `inv_dcache_range` for non-coherent ARM in M2, **21A**).
 * **Kernel bounce buffers** for in-flight async I/O (**17A**) are ordinary non-paged heap buffers: `doskrnl-msg` copies `Twrite` data in at submit and keeps `Rread` data until the submitting thread drains its completion, so `DosUnmapView`/`DosProtectView` during an async read/write never causes kernel use-after-unmap.
-* Handles kernel page faults; `doskrnl-ex` routes the HAL's page-fault trap to it directly (no hook). The boot-time virtual layout (`KERNEL_VIRT_BASE`, `HHDM_BASE`, `MMIO_BASE` with MMIO at `MMIO_BASE + phys`, `BOOT_STACK_TOP`) is shared with the bootloader and lives in `base-bootabi`; further kernel windows live in the HAL: the kernel-stack window in `doskrnl-hal-core` (shared by both architectures, at the top of `MMIO_BASE`'s range, so MMIO is limited to physical addresses below 63 TiB), the `sys-*.sys` driver window in `doskrnl/hal/cpu/*`.
+* Handles kernel page faults; `doskrnl-ex` routes the HAL's page-fault trap to it directly (no hook). The boot-time virtual layout (`KERNEL_VIRT_BASE`, `HHDM_BASE`, `MMIO_BASE` with MMIO at `MMIO_BASE + phys`, `BOOT_STACK_TOP`) is shared with the bootloader and lives in `base-bootabi`; further kernel windows live in the HAL: the kernel-stack window (`KSTACK_BASE`) and below it the 512 GiB `sys-*.sys` driver window (`SYS_BASE`), both in `doskrnl-hal-core` and shared by both architectures at the top of `MMIO_BASE`'s range, so MMIO is limited to physical addresses below 62.5 TiB. `map_sys`/`unmap_sys` map driver pages there.
 
 ### 4.3 Scheduler, DPCs, Futexes & Async Rings (`doskrnl-ke-ts`)
 
@@ -358,7 +358,7 @@ All `doskrnl-sv-*` crates are **`#![forbid(unsafe_code)]`** with zero cross-depe
 * **`doskrnl-sv-proc` (`\proc\`):** A directory per live process: `<pid>\status` (`<pid> <ppid> <name> <running|exiting> <threads>`), `<pid>\mem` (`<bytes of address space claimed> <bytes of it mapped>`), `<pid>\ctl` (takes `kill`; `suspend` is `DOS_ERR_UNSUPPORTED` in M1).
 * **`doskrnl-sv-env` (`\env\`):** Variables as files, a set per `ReqCtx::client` (**20A**), names case-sensitive, at most 64 KiB each. A child starts with a copy of its parent's set (`ProcessHook`).
 * **`doskrnl-sv-vol` (`\vol\`):** An empty file per drive letter in `ReqCtx::client`'s `MountTable` (**20A**), found through the `doskrnl-ns` client registry.
-* **`doskrnl-sv-dev` (`\dev\`):** `null`, `zero`, `cons`. `cons` writes go to the `EarlyConsole`; reads are cooked: typed bytes are echoed, backspace edits, a read returns at most one line, `^D` on an empty line is end of file. Bytes arrive through `doskrnl_sv_dev::input`, fed by a `doskrnl-ex` thread polling COM1 every tick (no IRQ routed yet) and later by `\srv\kbd0` (**22B**). `kdrv\ctl` and `kdrv\<name>\stats` (`KdrvControlHook`) arrive with `doskrnl-drv`.
+* **`doskrnl-sv-dev` (`\dev\`):** `null`, `zero`, `cons`. `cons` writes go to the `EarlyConsole`; reads are cooked: typed bytes are echoed, backspace edits, a read returns at most one line, `^D` on an empty line is end of file. Bytes arrive through `doskrnl_sv_dev::input`, fed by a `doskrnl-ex` thread polling COM1 every tick (no IRQ routed yet) and later by `\srv\kbd0` (**22B**). `\dev\kdrv\` is not part of it: `doskrnl-drv` serves that tree itself and `doskrnl-ex` mounts it at `\dev\kdrv` (longest prefix wins).
 * **`doskrnl-sv-pipe` (`\pipe\`):** Full-duplex stream pipes, 64 KiB buffered per direction. Tree: `\pipe\new` (clone file: opening it makes a pipe, reading it gives the id) and `\pipe\<id>\{a,b}`. `DosPipe` attaches with `"new"` and opens both ends directly (works under `DOS_NS_CLEAN` and backs **15A** `DosPostSrv`). EOF once the peer end has no open fid (or is shut for writing) and is drained; `DOS_ERR_BROKEN_PIPE` on write to a closed peer. `DOS_PIPE_MSG`, `\pipe\<id>\ctl` and `\pipe\named\` are deferred.
 * **`doskrnl-sv-net` (`\net\`, Option Y / **24A**):**
   * Tree: `\net\arp`, `\net\ipifc`, `\net\iproute` (read-only text), `\net\cs` (write `tcp!127.0.0.1!80`, read `\net\tcp\clone 127.0.0.1!80`; numeric only, `*` for announce), and `\net\{tcp,udp}\clone` + `<n>\{ctl,data,listen,local,remote,status}`. `\net\ether0\*` comes with a NIC.
@@ -457,24 +457,34 @@ pub type DriverEntryFn = extern "C" fn(
 ) -> u32;
 ```
 
-*Note:* `port_read_u8`/`port_write_u8` validate the port against the driver's resource allowlist in `doskrnl-drv` (e.g., `0x60`/`0x64` for `sys-ps2kbd.sys`). `sdk-kdrv` wraps this raw ABI into `export_kdrv!(MyDriver);` bridging `base-proto` against the `Server` trait with `ReqCtx`.
+*Note:* `port_read_u8`/`port_write_u8` validate the port against the driver's allowlist, given to `DosLoadDriver` (e.g., `0x60`/`0x64` for `sys-ps2kbd.sys`, from `ports` in `drivers.toml`). `sdk-kdrv` wraps this raw ABI into `export_kdrv!(MyDriver);` bridging `base-proto` against the `Server` trait with `ReqCtx`.
+
+*M1 implementation (`doskrnl-drv`):*
+* Driver code runs on the calling thread at `Passive` and may be entered by several threads at once: `on_msg` on the requester's, `on_reply` on the replier's. A driver's endpoint answers `Tversion` itself (`publish_endpoint` runs inside `mt_driver_entry`); requests before the entry returns get `DOS_ERR_BUSY`. A `Tflush` calls `on_flush`; if the old request is still unanswered it is cancelled before the `Rflush` (**20A**).
+* `reply_msg` only answers on the driver's own channels. From `Dispatch` it returns `DOS_ERR_UNSUPPORTED` until `register_irq` exists; with IRQs, replies from a DPC are queued and delivered by a `doskrnl-drv` worker thread.
+* A driver is a client as `ClientId(1 << 63 | id)`. `send_msg` takes whole messages with the driver's own fids and tags; `doskrnl-msg` maps them to channel-unique ones and the reply comes back to `on_reply` with the driver's tag. Replies that arrive while the entry still runs are held until it returns.
+* `pci_find`, `pci_read_cfg`, `pci_write_cfg` and `register_irq` return `DOS_ERR_UNSUPPORTED` until the HAL gains PCI config access (with `sys-virtio-blk.sys`) and IOAPIC routing (with `sys-ps2kbd.sys`). `query_time` gives unix time `0` (no wall clock yet).
+* `\dev\kdrv\ctl` reads one `<id> <name> <state>` line per driver and takes `unload <id>` or `unload <id> force`; `\dev\kdrv\<name>\stats` reads `<id> <state> <inflight> <fids> <pool> <mmio> <dma>` (bytes). States: `loading`, `running`, `unloading`, `dead`, `leaked`.
 
 ### 7.2 `.sys` MVP Verification Checklist (9C) & M1 Driver Notes
 
-`doskrnl-drv` checks: (1) `base_rtl::elf64` passes with `MT_KIND_SYS` and matching `e_machine`; (2) `kdrv_abi_version == 1`; (3) zero `DT_NEEDED`, no `PT_TLS`, no `DT_INIT_ARRAY`, `DT_RELA` `RELATIVE` only (`-z defs`); (4) packed LE `entry_offset` inside `RX` `PT_LOAD`; (5) strict $\text{W} \oplus \text{X}$, guard pages, and `flush_icache_range` before calling `entry_offset`.
+`doskrnl-drv` checks: (1) `base_rtl::elf64` passes with `MT_KIND_SYS` and matching `e_machine`; (2) `kdrv_abi_version == 1`; (3) zero `DT_NEEDED`, no `PT_TLS`, no `DT_INIT_ARRAY`, `DT_RELA` `RELATIVE` only (`-z defs`); (4) packed LE `entry_offset` inside `RX` `PT_LOAD`; (5) strict $\text{W} \oplus \text{X}$, guard pages, and `flush_icache_range` before calling `entry_offset`. No `PT_INTERP`; relocations may only target writable segments. The image is built in fresh frames through the HHDM (copied, `.bss` zeroed, relocated) before any page is mapped, so no page is ever writable and executable; driver names are unique.
+
+`tgt/sys.ld` emits `entry_offset`: the driver supplies the note in two byte arrays, `.mtdrv.head` (note header, name, `kdrv_abi_version`) and `.mtdrv.tail` (`flags`, `name_len`, name), and the script places `QUAD(mt_driver_entry)` between them (`export_kdrv!` will generate both; `drv/sys/test` writes them by hand).
 
 **M1 Out-of-Tree Ring 0 Drivers:**
 * **`sys-virtio-blk.sys` (31A):** Abstracts over both VirtIO-PCI (`amd64` QEMU) and VirtIO-MMIO (`aarch64` QEMU `virt`). Publishes `\srv\blk0`. Receives `cfg` (e.g., `transport=auto`) from Phase 1 boot bundle.
 * **`sys-fat.sys` (23B):** Talks to `\srv\blk0` via `open_channel`/`send_msg`. Includes a minimal `#![forbid(unsafe_code)]` MBR/GPT parser selecting the shared FAT32 ESP/`C:\` partition (or `part=<n>` from `cfg`/`attach_args`). Rejects reserved DOS names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with/without extension) and trailing dots/spaces (`DOS_ERR_INVALID_ARG`). Uses `query_time` for `mtime_ns`.
+* **`sys-test.sys`:** test only: publishes `\srv\test` (one file, `hello`); `test-qemu` loads it from `boot.bnd` (not boot-critical), reads it, and unloads it.
 * **`sys-ps2kbd.sys` (22B — `amd64` only, `boot = false`):** Loaded by `sm.exe` from `C:\drv\sys-ps2kbd.sys`. Uses scoped `port_read_u8`/`port_write_u8` (`0x60`/`0x64`) and `register_irq(1, ...)` (routed via MADT ISO in `doskrnl-hal-fw-acpi`). Translates Set 1 scancodes (Shift/Ctrl/Alt/Enter/Backspace) to UTF-8 in a bounded ring buffer and publishes `\srv\kbd0` (fed into `\dev\cons` through `doskrnl_sv_dev::input`). Fails probe gracefully if no i8042 exists.
 
 ### 7.3 5-Step Unload Quiesce Protocol (`DosUnloadDriver`)
 
 1. **Delist** endpoint from `\srv\`.
-2. **Drain & Flush:** Reject new requests with `DOS_ERR_UNLOADING`; issue `Tflush` (`on_flush`); wait until active `fid`s and in-flight count reach `0`.
+2. **Drain & Flush:** Reject new requests with `DOS_ERR_UNLOADING`; issue `Tflush` (`on_flush`) for each in-flight request and wait up to 1 s for them to end. Without `DOS_UNLOAD_FORCE`, unload is refused with `DOS_ERR_BUSY` (and undone) while fids are open on the driver's channels, such as a mount's root, or requests do not end; forced, the rest get `Rerror(DOS_ERR_UNLOADING)` and so does every later request on its channels.
 3. **Silence hardware:** Mask/unregister IRQ, quiesce DMA, run grace barrier ensuring no CPU remains in ISR/DPC.
 4. **Teardown callback:** Call `on_unload(drv_ctx)`; abort if non-`DOS_OK` unless forced.
-5. **Audit & unmap:** Check `DriverId` tracked resources (pool, MMIO, DMA, port allowlist); refuse unmapping leaked DMA; unmap and free `RX`/`R`/`RW` pages.
+5. **Audit & unmap:** Mark the driver dead and wait for every thread inside it to leave; delist, clunk the fids it holds as a client, free leaked pool and MMIO; with leaked DMA the image stays mapped (state `leaked`), else unmap and free `RX`/`R`/`RW` pages.
 
 ---
 
@@ -484,7 +494,7 @@ pub type DriverEntryFn = extern "C" fn(
 2. **Phase 0 (`doskrnl-ex`):** Initialize `doskrnl-hal-core` (`early_console` TX/RX up first) -> `doskrnl-ke-vm` (PFN DB from the `BootInfo` memory map, remove identity trampoline, reclaim `BootReclaimable`, start the heap; route page faults to it) -> `doskrnl-ke-ts` (`PerCpu`, scheduler, DPCs on the heap) -> `doskrnl-mm` -> `doskrnl-msg` -> `doskrnl-ns` -> `doskrnl-ps`.
 3. **Phase 1 (`doskrnl-ex`):**
    * Wire `SyscallHandler`.
-   * Initialize `doskrnl-drv` + built-in servers (`\proc\`, `\env\`, `\srv\`, `\vol\`, `\pipe\`, `\dev\`, `\net\`), wire `EndpointPublisher`, `KdrvControlHook`, `ProcessHook`, and start the poller (COM1 input, network timers).
+   * Initialize `doskrnl-drv` + built-in servers (`\proc\`, `\env\`, `\srv\`, `\vol\`, `\pipe\`, `\dev\`, `\net\`), wire `EndpointPublisher`, `ProcessHook`, mount `\dev\kdrv`, and start the poller (COM1 input, network timers).
    * Load `sys-virtio-blk.sys` (`cfg = "transport=auto"`) and `sys-fat.sys` (`cfg = "blk=blk0;part=auto"`) from RAM `boot.bnd`.
    * Mount `C:\` via `doskrnl-ns` (`attach_args = ""`).
    * Cache `C:\lib\dos.dll` section; bind `\lib\` -> `C:\lib\` (snapshot bind).

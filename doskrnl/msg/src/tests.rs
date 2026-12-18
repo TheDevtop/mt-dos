@@ -142,6 +142,8 @@ fn bare() -> Chan {
         tags: BTreeMap::new(),
         next_tag: 0,
         ctags: BTreeMap::new(),
+        cfids: BTreeMap::new(),
+        dtags: BTreeMap::new(),
     }
 }
 
@@ -190,4 +192,41 @@ fn async_read_bounces() {
     bad.push(0);
     let done = c.deliver(bad, &mut bounce).unwrap();
     assert!(matches!(&done[..], [Done::Complete(8, comp)] if comp.status == DOS_ERR_BAD_FORMAT));
+}
+
+// A driver speaking raw messages with its own fids and tags.
+#[test]
+fn client_fids_and_tags() {
+    let c = chan(DEFAULT_MSIZE);
+    // The kernel's root fid takes server fid 0, as a driver's fid 0 would.
+    let (root, _) = attach(c, KERNEL, b"").unwrap();
+    let got = Arc::new(std::sync::Mutex::new(std::vec::Vec::new()));
+    let g = got.clone();
+    let done: Reply = Arc::new(move |r| g.lock().unwrap().push(r));
+    let drv = ClientId(1 << 63);
+    let send = |tag: u16, m: &Msg| send_client(c, drv, &reply_bytes(tag, m), done.clone());
+    let last = || {
+        let r = got.lock().unwrap().pop().unwrap();
+        let (h, m) = decode(&r, DEFAULT_MSIZE).unwrap();
+        (h.tag, std::format!("{m:?}"))
+    };
+
+    send(1, &Msg::Tattach { fid: 0, args: b"" }).unwrap();
+    assert!(last().1.starts_with("Rattach"));
+    send(2, &twalk(0, 5, &["a"]).unwrap()).unwrap();
+    assert_eq!(last().0, 2);
+    send(3, &Msg::Tread { fid: 5, offset: 0, count: 10 }).unwrap();
+    assert_eq!(last(), (3, std::format!("{:?}", Msg::Rread { data: b"hello" })));
+    // A failed walk leaves new_fid free; unknown fids never leave.
+    send(4, &twalk(0, 6, &["b"]).unwrap()).unwrap();
+    assert!(last().1.starts_with("Rerror"));
+    assert_eq!(send(5, &Msg::Tread { fid: 6, offset: 0, count: 1 }), Err(DOS_ERR_NOT_FOUND));
+    send(6, &Msg::Tflush { old_tag: 99 }).unwrap();
+    assert_eq!(last(), (6, std::format!("{:?}", Msg::Rflush)));
+    assert_eq!(open_fids(c), 3);
+    send(7, &Msg::Tclunk { fid: 5 }).unwrap();
+    assert_eq!(open_fids(c), 2);
+    clunk_client(c, drv);
+    assert_eq!(open_fids(c), 1);
+    assert_eq!(read(c, KERNEL, root, 0, 1).unwrap_err(), DOS_ERR_UNSUPPORTED);
 }

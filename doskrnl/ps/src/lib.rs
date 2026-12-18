@@ -228,7 +228,9 @@ fn bias(img: &Image, base: usize) -> usize {
     base.wrapping_sub(min as usize)
 }
 
-fn read_all(ns: &Namespace, fid: DosFid) -> Result<Vec<u8>, DosStatus> {
+/// The whole of the file open as fid, at most IMAGE_MAX bytes: an image
+/// to load.
+pub fn read_all(ns: &Namespace, fid: DosFid) -> Result<Vec<u8>, DosStatus> {
     let size = ns.stat(fid)?.size;
     if size > IMAGE_MAX {
         return Err(DOS_ERR_NO_MEM);
