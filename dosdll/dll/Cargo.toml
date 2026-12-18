@@ -1,0 +1,12 @@
+[package]
+name = "dos-dll"
+version = "0.1.0"
+edition.workspace = true
+
+[lib]
+name = "dos"
+crate-type = ["cdylib"]
+test = false
+bench = false
+
+[dependencies]

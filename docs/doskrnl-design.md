@@ -1,0 +1,452 @@
+# MT-DOS Kernel Design & Requirements Specification
+
+| Field | Value |
+| :--- | :--- |
+| **Kernel Binary** | `doskrnl.exe` (built from `doskrnl/ex`, crate `dos-exec`) |
+| **Format & Privilege** | ELF64 `ET_DYN` (`MT_KIND_KRNL`, **25A**), Ring 0 (`amd64`) / EL1 (`aarch64`) |
+| **Language & Safety** | Rust `#![no_std]`, zero external crates (sole audited Option Y exception: `smoltcp` in `dos-srv-net`) |
+| **Bring-Up Model** | Single-core execution with SMP-ready `PerCpu` structs, `Irql` tokens & global lock ranks (**5A**) |
+| **Driver ABI** | `dos-kdrv-abi` (`KDRV_ABI_VERSION = 1`), loadable ELF64 `sys-*.sys` modules |
+| **Document Version** | 2.1 (Reconciled with Decisions `13A`–`33A` / `22B`) |
+
+**Companion Documents:**
+* **Overall philosophy, constraints, DAG, ELF64 & `dos-proto`:** `mtdos-design.md`
+* **Runtime library (`dos.dll`), loader & C ABI:** `dosdll-design.md`
+* **UEFI bootloader, `BootInfo` & RAM boot bundle:** `boot-design.md`
+* **Ordered slices, verification gates & Milestones 1–3:** `roadmap.md`
+
+---
+
+## 1. Kernel Requirements & Hard Constraints
+
+In addition to all global rules in `mtdos-design.md`, `doskrnl.exe` and its Ring 0 drivers MUST satisfy:
+
+1. **Architecture Isolation:** No architecture-specific registers, instructions, port I/O, page-table constants, interrupt-controller logic, ACPI/DT parsing, or hardcoded physical addresses outside `doskrnl/hal/*`.
+2. **Compiler & Linker Safety (`tgt/`):** `"relocation-model": "pic"`, `"disable-redzone": true` (mandatory on `amd64` Ring 0), `"panic-strategy": "abort"`, `-z separate-code`, `-z max-page-size=4096`, `-z noexecstack`. SIMD/FP disabled unless HAL saves/restores FP state explicitly. Zero `DT_NEEDED`, no `PT_TLS`, no `DT_INIT_ARRAY`.
+3. **Strict Memory Protection:** Strict $\text{W} \oplus \text{X}$ (`RX`/`R`/`RW`, never `RWX`) on `doskrnl.exe` and every `sys-*.sys` module, with guard pages around `sys-*.sys` regions and below the 128 KiB (256 KiB debug) kernel boot stack.
+4. **No Config Parsing in Ring 0 (3A):** Kernel **never** parses TOML or configuration files.
+5. **No Path Lookups on Binary Load:** `DosCreateProcess` and `DosLoadDriver` accept open `DosFid` handles only (`exe_fid` borrowed and read-only).
+6. **Zero Unnecessary External Dependencies (10B / Opt Y / 24A):** Zero `crates.io` deps in `base/` and `doskrnl/` except `smoltcp` (with `default-features = false`, `#![no_std]`) + allowlisted minimal transitive crates strictly inside `doskrnl/sv/net`. `xtask check-safety` explicitly audits `smoltcp` and transitives' `unsafe` footprint.
+7. **SMP-Ready Data Structures & Global Lock Ranks (5A):** Single-core in M1, using `PerCpu` structs, `Irql` tokens, and the global lock-rank table (Section 4.1) from Day 1.
+8. **Out-of-Tree Ring 0 Drivers:** `drv/sys/*` stays excluded from the kernel Cargo workspace, compiles against `dos-kdrv-abi`, `dos-kdrv-sdk`, `dos-proto`, and `dos-abi`, and statically provides `compiler_builtins` (`memcpy`/`memset`/`memmove`) + `#[panic_handler]`.
+9. **Checked Arithmetic:** All parsing of ELF64, FDT, `dos-proto`, partition tables, filesystems, and user buffer sizes uses `checked_add`, `checked_mul`, `checked_sub`.
+10. **Kernel `unsafe` Governance:** `doskrnl/{msg,ns,ps}` and all `doskrnl/sv/*` crates declare `#![forbid(unsafe_code)]`. Authorized `unsafe` crates enable `#![deny(unsafe_op_in_unsafe_fn)]`, `#![deny(clippy::undocumented_unsafe_blocks)]`, and `#![deny(clippy::missing_safety_doc)]`, document every block/fn, and maintain `SAFETY.md`.
+
+---
+
+## 2. Kernel Layering & Cycle-Breaking Architecture
+
+### 2.1 Kernel Crate Stack (Layers 0–4)
+
+| Layer | Crates | Responsibility | `unsafe` Policy |
+| :--- | :--- | :--- | :--- |
+| **Layer 0c–0d** | `dos-hal`, `dos-hal-{amd64,aarch64}`, `dos-hal-{acpi,dt}`, `dos-hal-{pc,vm,rpi}` | CPU, Platform & Firmware traits; `dos-boot-abi` consumer; MADT ISO (**22B**), `dos_rtl::fdt` (**31A**), COM1 RX (**22B**) | Minimal audited (`SAFETY.md`) |
+| **Layer 1a** | `dos-ke` (`doskrnl/ke/ts`) | `PerCpu` scheduler (static/intrusive pre-alloc init), `Irql`, DPC queues, global lock ranks, private futexes (**18A**), per-thread completion rings (**17A**) | Minimal audited (`SAFETY.md`) |
+| **Layer 1b** | `dos-mm-core` (`doskrnl/ke/vm`) | PFN DB, page tables, non-paged/paged pools, DMA (align/mask/sync), MMIO, async bounce buffers (**17A**) | Minimal audited (`SAFETY.md`) |
+| **Layer 2a** | `dos-mm-section` (`doskrnl/mm`) | User VADs, `DosReserveRange` (**13A**), eager `Tread` COW file-backed sections (**13A**), `dos.dll` cache, `BackingPager` hook | Minimal audited (`SAFETY.md`) |
+| **Layer 2b** | `dos-msg` (`doskrnl/msg`) | Tagged `dos-proto` routing, `ReqCtx`, `fid`/`tag` remapping (**20A**), ordered `Tflush`, auto `Tversion` | `#![forbid(unsafe_code)]` |
+| **Layer 2c** | `dos-ns` (`doskrnl/ns`) | Refcounted `MountTable` + per-process `ProcessIoState` (**19A**), union dirs, `MCREATE`, `/` rejection, 5-step walk | `#![forbid(unsafe_code)]` |
+| **Layer 2d** | `dos-ps` (`doskrnl/ps`) | Processes, threads, `cap_mask` (**16A**), `DosStartupInfo` deep-copy/rebase, kernel-assisted thread teardown | `#![forbid(unsafe_code)]` |
+| **Layer 3** | `dos-kdrv-loader` (`doskrnl/drv`) | `sys-*.sys` ELF64 loader, 9C MVP validator, resource & port-I/O tracking (**22B**), 5-step unload | Minimal audited (`SAFETY.md`) |
+| **Layer 3** | `dos-srv-{srv,proc,env,vol,dev,pipe,net}` | Built-in Ring 0 `dos-proto` servers | `#![forbid(unsafe_code)]` |
+| **Layer 4** | `dos-exec` (`doskrnl/ex`) | Composition root, Phase 0/1 boot, static `HalCpu` & trait-hook wiring | Minimal audited (entry/init only) |
+
+### 2.2 Cycle-Breaking Trait Hooks (Wired Once in `doskrnl/ex`)
+
+| Lower Crate (defines trait) | Trait Name | Higher Crate (implements) | Purpose |
+| :--- | :--- | :--- | :--- |
+| `dos-ke` | `PageFaultHandler` | `dos-mm-core` | Dispatches CPU page faults to VMM without `ke -> vm` edge. |
+| `dos-ke` | `SyscallHandler` | `dos-exec` | Routes trapped `Dos*` calls without `ke -> ps/ns/msg` edges. |
+| `dos-mm-section` | `BackingPager` | *(Phase 2 FS bridge)* | Reserved hook for unified page-cache paging (**4A**; unused in M1 per **13A**). |
+| `dos-kdrv-loader` | `EndpointPublisher` | `dos-srv-srv` (wired in `dos-exec`) | Publishes loaded `sys-*.sys` channel into `\srv\<name>`. |
+| `dos-srv-dev` | `KdrvControlHook` | `dos-kdrv-loader` (wired in `dos-exec`) | Exposes `\dev\kdrv\ctl` and `\dev\kdrv\<name>\stats`. |
+| `dos-srv-dev` | `ConsoleInputHook` | `dos-exec` (**22B**) | Merges `EarlyConsole` COM1 RX + `\srv\kbd0` bytes into `\dev\cons`. |
+| `dos-srv-net` | `NetDeviceHook` | `dos-exec` (**24A**) | Connects NIC driver channels (`sys-virtio-net`, `sys-e1000e`, `sys-bcmgenet`, `udrv-*`) to `dos-srv-net`. |
+| `dos-srv-net` | `NetEngine` *(internal)* | `SmoltcpEngine` *(M1–M4)* | Encapsulates `smoltcp` (Option Y) for drop-in future replacement. |
+
+---
+
+## 3. Hardware Abstraction Layer (`doskrnl/hal/core`)
+
+### 3.1 Object-Safe Split & User-Access Safety
+
+`HalCpu` uses associated `type Context` and generic `with_user_access<R>`, making it intentionally non-object-safe for zero-cost static dispatch in `dos-ke` and `dos-exec`. Portable crates needing dynamic dispatch use the object-safe `HalCpuCore` sub-trait.
+
+```rust
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PhysAddr(pub u64);
+
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct VirtAddr(pub usize);
+
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CpuId(pub u32);
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Irql { Passive = 0, Apc = 1, Dispatch = 2, Device = 3, High = 4 }
+
+/// Object-safe subset usable behind `&dyn HalCpuCore`.
+pub trait HalCpuCore: Sync {
+    fn arch(&self) -> ArchKind;
+    fn current_cpu_id(&self) -> CpuId;
+    fn current_irql(&self) -> Irql;
+    /// # Safety: Caller MUST restore prior Irql in LIFO order on the same CPU.
+    unsafe fn raise_irql(&self, new_irql: Irql) -> Irql;
+    /// # Safety: old_irql MUST match the paired raise_irql return value on this CPU.
+    unsafe fn lower_irql(&self, old_irql: Irql);
+    fn halt(&self);
+    fn pause(&self);
+    fn flush_tlb_page(&self, va: VirtAddr);
+    fn flush_tlb_all(&self);
+    fn flush_icache_range(&self, va: VirtAddr, len: usize);
+    fn clean_dcache_range(&self, va: VirtAddr, len: usize);
+    fn inv_dcache_range(&self, va: VirtAddr, len: usize);
+    fn get_random(&self, out: &mut [u8]) -> Result<usize, DosStatus>;
+    /// Scoped port I/O (amd64 only; returns DOS_ERR_UNSUPPORTED on aarch64) (22B).
+    /// # Safety: Caller (dos-kdrv-loader) MUST verify port belongs to driver's allowlist.
+    unsafe fn port_read_u8(&self, port: u16) -> Result<u8, DosStatus>;
+    /// # Safety: Caller MUST verify port belongs to driver's allowlist.
+    unsafe fn port_write_u8(&self, port: u16, val: u8) -> Result<(), DosStatus>;
+}
+
+/// Full zero-cost static trait wired in dos-exec / dos-ke.
+pub trait HalCpu: HalCpuCore {
+    type Context;
+    /// # Safety: root_table MUST be a valid aligned page-table hierarchy mapping the kernel half.
+    unsafe fn switch_address_space(&self, root_table: PhysAddr);
+    /// # Safety: prev/next MUST be valid uniquely borrowed context frames at Irql::Dispatch.
+    unsafe fn context_switch(&self, prev: *mut Self::Context, next: *const Self::Context);
+    /// Sets thread-pointer base (amd64 FS.base / aarch64 TPIDR_EL0) for user thread (14A).
+    /// # Safety: Caller sets only for the currently executing user thread context.
+    unsafe fn set_user_tp(&self, tp: usize);
+    /// Validated user copy: enforces lower-half user VA bounds check, nested SMAP (AC) /
+    /// PAN save-and-restore, and fault-fixup table so bad user pointers return DOS_ERR_ACCESS
+    /// rather than panicking the kernel.
+    fn copy_from_user(&self, dst: &mut [u8], user_va: VirtAddr) -> Result<(), DosStatus>;
+    fn copy_to_user(&self, user_va: VirtAddr, src: &[u8]) -> Result<(), DosStatus>;
+}
+```
+
+`HalPlatform` retains `interrupt_controller()`, `timer()`, `early_console()` (extended with non-blocking `try_read_byte(&self) -> Option<u8>` for **22B** COM1 RX), `dma_constraints()`, `unsafe fn map_mmio(...)`, `power_off()`, and `reboot()`. `HalFirmware` consumes `dos_boot_abi::BootInfo` (**30B**).
+
+### 3.2 HAL Target Profiles & `22B` ACPI Requirement
+
+| Target Profile | `cpu/*` | `plat/*` | `fw/*` | M1 Status |
+| :--- | :--- | :--- | :--- | :--- |
+| QEMU/OVMF `amd64` | `dos-hal-amd64` | `dos-hal-vm` (COM1 TX/RX) | `dos-hal-acpi` (+ MADT ISO parsing, **22B**) | **Primary bring-up & test (11A)** |
+| QEMU `virt` `aarch64` | `dos-hal-aarch64` | `dos-hal-vm` | `dos-hal-dt` (`dos_rtl::fdt`, **31A**) | **CI compile-check required (11A)** |
+| `amd64` PC | `dos-hal-amd64` | `dos-hal-pc` | `dos-hal-acpi` | Post-M1 (M3) |
+| Raspberry Pi 4 / 400 | `dos-hal-aarch64` | `dos-hal-rpi` | `dos-hal-dt` | Post-M1 (M2) |
+
+*`dos-hal-acpi` requirement (**22B**):* Parse MADT Interrupt Source Override (ISO) entries so legacy ISA IRQ 1 (PS/2 keyboard) maps to its true IOAPIC GSI and trigger/polarity flags when `sys-ps2kbd.sys` registers IRQ 1.
+
+---
+
+## 4. Layer 1: Executive Core & Memory Core
+
+### 4.1 Scheduler, IRQL, Global Lock Ranks & Async Rings (`dos-ke`)
+
+* **Pre-allocator Phase 0 init:** `dos-ke` runs *before* `dos-mm-core`, so Phase 0 uses intrusive lists and fixed static storage (zero heap allocation).
+* **Single-core M1, SMP-ready structs (5A):** Store scheduler queues inside `PerCpu` indexed by `current_cpu_id()`.
+* **Global Lock-Rank Table (acquire strictly ascending; debug assertions panic on violation):**
+
+| Rank | Subsystem Lock | Max `Irql` | Notes |
+| :--- | :--- | :--- | :--- |
+| `10` | Process / `ProcessIoState` / `MountTable` | `Passive` | Outer syscall serialization |
+| `20` | `dos-msg` channel & `fid`/`tag` remap tables | `Passive` | Never calls back into `dos-ps` |
+| `30` | `dos-kdrv-loader` registry & unload drain | `Passive` | Quiesce waits outside held lower locks |
+| `40` | `dos-mm-section` VAD & section tables | `Passive` | Calls down to `dos-mm-core` |
+| `50` | `dos-mm-core` pool allocator | `Dispatch` (non-paged) / `Passive` (paged) | Non-paged pool safe at `Dispatch` |
+| `60` | `dos-mm-core` PFN database & page tables | `Dispatch` | Frame allocation/free |
+| `70` | `dos-ke` scheduler runqueues & futex buckets | `Dispatch` | Short critical sections |
+| `80` | `dos-hal` IRQ routing table | `Device` | Masks/dispatches vectors |
+| `255` | `EarlyConsole` / panic log leaf lock | `High` | Leaf only — never acquires any other lock |
+
+* **Futex queues (18A):** Require 4-byte alignment (else `DOS_ERR_INVALID_ARG`). Key by `(AddressSpaceId, va)` when `flags == DOS_WAIT_PRIVATE`; return `DOS_ERR_UNSUPPORTED` for `DOS_WAIT_SHARED` in M1. Document spurious wakeups cleanly (callers loop checking `*addr == expected`).
+* **Per-thread completion ring (6A / 17A):** Bounded ring per thread storing 32-byte `DosCompletion`s drained by `DosWaitMany`. Submitting `DosReadAsync`/`DosWriteAsync` **reserves a slot up front** (returning `DOS_ERR_WOULD_BLOCK` if full) and skips currently in-flight/reserved `u16` tags to prevent wraparound collisions.
+
+### 4.2 Core Memory Management (`dos-mm-core`)
+
+* Maintains PFN DB (consuming `BootMemoryRegion` kinds; reclaims `BootReclaimable` after Phase 0 and `BootBundle` after Phase 1 mounts `C:\`), removes the bootloader's temporary identity trampoline page in Phase 0, and drives page tables via `dos-hal`.
+* Provides IRQL-gated **non-paged** and **paged** kernel pools.
+* Allocates contiguous **DMA** buffers honoring `align`, `max_phys` (`DmaConstraints`), and cache maintenance (`clean_dcache_range` / `inv_dcache_range` for non-coherent ARM in M2, **21A**).
+* Provides **kernel bounce buffers** for in-flight async I/O (**17A**) so `DosUnmapView`/`DosProtectView` during an async read/write never causes kernel use-after-unmap.
+* Implements `dos-ke::PageFaultHandler`. Exact virtual base addresses (`kernel_virt_base`, `hhdm_offset`, separate MMIO window, `sys-*.sys` driver window) live strictly in `doskrnl/hal/cpu/*`.
+
+---
+
+## 5. Layer 2: Sections, Messaging, Namespace & Processes
+
+### 5.1 Section & View Manager (`dos-mm-section`)
+
+* Manages user VADs (sorted non-overlapping interval map) supporting:
+  * **`DosReserveRange(len, align, out_base)` (13A):** Reserves contiguous page-aligned user VA range for multi-segment ELF64 DLL loading without committing pages.
+  * **`DosMapView(section, offset, len, prot, desired_addr, out_addr)` (13A):** Maps at `desired_addr` (if non-null, validating it fits inside a reserved range or is unmapped) or allocates free VA space.
+  * **`DosUnmapView(addr, len)` (13A):** Unmaps exact page-aligned range `[addr, addr + len)`.
+  * **`DosProtectView(addr, len, prot)`:** Applies strict $\text{W} \oplus \text{X}$ / `PT_GNU_RELRO` flips.
+  * **`DosMapRing(section_id, flags, out_addr, out_len)` (14A):** Resolves opaque `section_id` from `Tring`/`Rring` and maps the shared `dos-ring` section into the caller.
+* **M1 file-backed sections (13A / 4A):** `DosCreateSection(size, prot, backing_fid, out_section)` derives file length via `Tstat` if `size == 0` (anonymous `size == 0` returns `DOS_ERR_INVALID_ARG`), then **eagerly `Tread`s** file bytes into anonymous COW pages. `BackingPager` remains a reserved trait hook for Phase 2.
+* Caches the `C:\lib\dos.dll` section mapped into every new process.
+
+### 5.2 Message Routing (`dos-msg`, `#![forbid(unsafe_code)]`)
+
+* Automatically performs `Tversion`/`Rversion` negotiation on channel attach (`DEFAULT_MSIZE = 65_536`, `MAX_MSIZE = 1_048_576`).
+* **Multi-client remapping (20A):** Maps per-process `(client, fid)` -> channel-unique `server_fid: u32` and `(client, client_tag)` -> channel-unique `server_tag: u16` (up to 65,534 concurrent in-flight requests per server). Passes `ReqCtx { client: ClientId, tag: server_tag }` to every `Server` method.
+* **Ordered `Tflush` (20A):** Guarantees the in-flight request `old_tag` settles (normal reply or `Rerror(DOS_ERR_CANCELLED)`) *before* `Rflush` completes.
+* **Ring 0 vs Ring 3 targets:** Direct dispatch for Ring 0 built-in servers / `sys-*.sys`; bounded queue + pipe wake for Ring 3 `udrv-*.exe` servers published via `DosPostSrv` (**15A**).
+* Enforces configurable bounds on `msize`, per-channel queues, and active tags to prevent trivial memory exhaustion.
+
+### 5.3 Namespace Manager (`dos-ns`, `#![forbid(unsafe_code)]`, Decision **19A**)
+
+Separates shareable `MountTable` from per-process `ProcessIoState`:
+
+```rust
+pub const SEP: char = '\\';
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RootPrefix {
+    /// Virtual OS tree rooted at `\` (e.g., `\proc\`, `\dev\`, `\srv\`, `\pipe\`, `\net\`)
+    System,
+    /// Drive-letter root, normalized to ASCII uppercase (b'A'..=b'Z')
+    Drive(u8),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MountKey {
+    pub root: RootPrefix,
+    /// ASCII-lowercased segments used SOLELY for mount-prefix matching (Decision 2A).
+    pub segments: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CwdPath {
+    pub root: RootPrefix,
+    /// Original-case segments preserved for case-sensitive servers below mount point (19A).
+    pub segments: Vec<String>,
+}
+
+pub struct MountTarget {
+    pub server: ChannelId,
+    pub root_fid: u32,       // Server-side fid from Tattach / Twalk(nwname = 0)
+    pub root_qid: Qid,
+    pub attach_args: Vec<u8>,
+    pub creatable: bool,     // Set via DOS_BIND_CREATE (MCREATE union-dir rule)
+}
+
+/// Shareable across processes via Arc<RwLock<MountTable>> (DOS_NS_SHARE).
+/// Cloned deeply (cloning each target's root_fid via Twalk(nwname = 0)) on DOS_NS_COPY.
+pub struct MountTable {
+    pub mounts: BTreeMap<MountKey, Vec<MountTarget>>,
+}
+
+/// Strictly per-process (never shared, even under DOS_NS_SHARE).
+pub struct ProcessIoState {
+    pub cwd: CwdPath,                          // Default C:\ after boot, \dev\ pre-mount
+    pub drive_cwds: [Option<Vec<String>>; 26], // Original-case per-drive relative dirs
+    pub fids: FidTable,                        // Bounded per-process fid map
+}
+```
+
+#### Exact 5-Step Path Resolution Algorithm
+
+1. **Validate & extract root prefix:**
+   * Reject any path containing `\0` **or `/`** with `DOS_ERR_INVALID_ARG`.
+   * `^[A-Za-z]:\\`: `root = Drive(b.to_ascii_uppercase())`, remainder = `&s[3..]`.
+   * `^[A-Za-z]:`: `root = Drive(b.to_ascii_uppercase())`, seed segments from `io.drive_cwds[idx]` (original case), remainder = `&s[2..]`.
+   * Leading `\`: `root = System`, remainder = `&s[1..]`.
+   * Otherwise: seed `root` and original-case `segments` from `io.cwd`, remainder = `s`.
+2. **Record trailing separator:** `expect_dir = s.ends_with('\\')`. On open, reject with `DOS_ERR_NOT_DIR` if `expect_dir && (qid.kind & QID_DIR == 0)`.
+3. **Lexical normalization (before mount lookup):**
+   * Split remainder on `\` (**never** treat `\` as an escape).
+   * Skip empty segments (collapses `\\`) and `"."`. On `".."`, pop one segment if non-empty (clamped at root).
+   * Keep original case in `orig_segments` for `Twalk`; compute ASCII-lowercased `key_segments` solely for `MountTable` lookup (**2A**).
+4. **Longest-prefix match in `MountTable`:** Probe `(root, key_segments[..len])` down to `(root, &[])`. If absent, return `DOS_ERR_NOT_FOUND`. `remainder = &orig_segments[matched_len..]`.
+5. **Dispatch `Twalk`:** Iterate `Vec<MountTarget>` (`Before` -> existing -> `After`). Send `Twalk { fid: target.root_fid, new_fid, wnames: remainder }`. Return first complete match (`nwqid == remainder.len()`); if all fail, return last non-`NOT_FOUND` error (else `DOS_ERR_NOT_FOUND`).
+
+*Additional `dos-ns` rules:*
+* **`DosCreate`:** Clones `dir_fid` via `Twalk(nwname = 0)` *before* issuing `Tcreate` so caller's `dir_fid` stays intact (**19A**). In union directories, creates inside the first `MountTarget` with `creatable == true` (`DOS_BIND_CREATE`), else returns `DOS_ERR_ACCESS`.
+* **`DosBind`:** Snapshot bind at bind time (clones `root_fid` via `Twalk(nwname = 0)`), not a dynamic symlink.
+* **`DosMount`:** Duplicates the server channel reference and leaves `server_fid` open for caller to clunk.
+* **`Tremove`:** Always removes `fid` from `ProcessIoState::fids` even if the server returns an error.
+
+#### Canonical Initial Namespace (after Phase 1 Boot)
+
+| Path | Backing Server | Purpose |
+| :--- | :--- | :--- |
+| `\proc\` | `dos-srv-proc` (Ring 0) | Process/thread status, memory stats, control files |
+| `\env\` | `dos-srv-env` (Ring 0) | Per-process/inherited environment files (keyed via `ReqCtx::client`) |
+| `\srv\` | `dos-srv-srv` (Ring 0) | Published IPC endpoints (`blk0`, `fat0`, `kbd0`, `udrv-*` pipes) |
+| `\vol\` | `dos-srv-vol` (Ring 0) | Lists mounted `A:`–`Z:` roots for `ReqCtx::client`'s `MountTable` |
+| `\pipe\` | `dos-srv-pipe` (Ring 0) | Full-duplex anonymous & named pipes |
+| `\net\` | `dos-srv-net` (Ring 0) | Plan 9 TCP/IP tree (Option Y: `smoltcp`; loopback/stub in M1, **24A**) |
+| `\dev\` | `dos-srv-dev` (Ring 0) | `null`, `zero`, `cons` (TX + merged COM1/`kbd0` RX, **22B**), `kdrv\ctl`, `kdrv\<name>\stats` |
+| `\lib\` | Union bound to `C:\lib\` | System shared DLL search tree (**27A**) |
+| `C:\` | `sys-fat.sys` (Ring 0 M1) | Shared GPT FAT32 boot & system volume (**23B**) |
+
+### 5.4 Process & Thread Manager (`dos-ps`, `#![forbid(unsafe_code)]`)
+
+`DosCreateProcess(exe_fid, startup, ns_flags, cap_mask, out_proc)`:
+1. Verify caller holds `DOS_CAP_SPAWN` (**16A**). Compute child `effective_caps = parent.cap_mask & cap_mask`.
+2. Verify `exe_fid` is open **read-only** (else `DOS_ERR_ACCESS`); validate ELF64 **`MT_KIND_EXE`** (**25A** — reject `MT_KIND_KRNL`/`DLL`/`SYS`) via `dos_rtl::elf64`. `exe_fid` is borrowed.
+3. Build child `MountTable` (`DOS_NS_SHARE` = share `Arc`, `DOS_NS_COPY` = clone + `Twalk(0)` `root_fid`s, `DOS_NS_CLEAN` = empty) and fresh `ProcessIoState` (**19A**).
+4. Map `exe_fid` image, cached `dos.dll` section, initial user stack, and **deep-copied/rebased `DosStartupInfo`** (copying `argv` array, `argv[i]` strings, `cwd`, and `effective_caps` into child address space; mapping caller's valid `stdin_fid`/`stdout_fid`/`stderr_fid` into child `FidTable` slots even under `DOS_NS_CLEAN`).
+5. Create thread 0 pointing at `dos.dll!LdrInitializeThunk` with `&child_startup_info`.
+* **`DosExitThread` teardown:** Thread traps into kernel; kernel switches off the thread stack, records exit status (waking `DosWaitThread`), and frees/unmaps the exited thread's stack and TLS block afterward.
+
+---
+
+## 6. Layer 3: Built-In Kernel Servers (`doskrnl/sv/*`)
+
+All `dos-srv-*` crates are **`#![forbid(unsafe_code)]`** with zero cross-dependencies between siblings.
+
+* **`dos-srv-srv` (`\srv\`):** Maps names to `ChannelId`s (kernel `sys-*.sys` endpoints or Ring 3 `DosPipe` endpoints posted via `DosPostSrv`, **15A**). Implements `EndpointPublisher`.
+* **`dos-srv-proc` (`\proc\`):** `<pid>\status`, `<pid>\mem`, `<pid>\ctl` (kill/suspend).
+* **`dos-srv-env` (`\env\`):** Key-value files scoped to `ReqCtx::client` process/group (**20A**).
+* **`dos-srv-vol` (`\vol\`):** Lists mounted `RootPrefix::Drive` letters for `ReqCtx::client`'s `MountTable` (**20A**).
+* **`dos-srv-dev` (`\dev\`):** `null`, `zero`, `cons` (writes to `EarlyConsole` TX / framebuffer; reads drain `ConsoleInputHook` merging `COM1` RX and `sys-ps2kbd.sys` `\srv\kbd0` bytes per **22B**), `kdrv\ctl`, `kdrv\<name>\stats` (`KdrvControlHook`).
+* **`dos-srv-pipe` (`\pipe\`):** Full-duplex crossed bounded rings (default 64 KiB/dir, capped per-pipe buffer limit). Tree: `\pipe\new`, `\pipe\<id>\{a,b,ctl}`, `\pipe\named\<name>\{ctl,listen}`. `DosPipe` allocates a pair directly (works under `DOS_NS_CLEAN` and backs **15A** `DosPostSrv`). EOF on peer clunk after drain; `DOS_ERR_BROKEN_PIPE` on write to closed peer.
+* **`dos-srv-net` (`\net\`, Option Y / **24A**):**
+  * Tree: `\net\ether0\*`, `\net\ipifc\*`, `\net\iproute`, `\net\arp`, `\net\cs`, `\net\tcp\*`, `\net\udp\*`.
+  * Depends on `dos-mm-core` for packet/ring buffers and defines `NetDeviceHook` (wired in `dos-exec`).
+  * Internal `NetEngine` trait wraps `smoltcp` (`default-features = false`, minimal features). M1 = loopback/stub only; live IPv4 TCP/UDP in M2+; IPv6/DHCP/DNS deferred.
+  * `cargo xtask check-safety` audits `smoltcp` and allowlisted transitives' `unsafe` footprint.
+
+---
+
+## 7. Dynamic Kernel Drivers (`doskrnl/drv` & `base/kabi`)
+
+### 7.1 Stable C ABI (`base/kabi`, `KDRV_ABI_VERSION = 1`, Decisions **21A** & **22B**)
+
+All status returns use `DosStatus` (`u32`, `0 = DOS_OK`).
+
+**IRQL / Concurrency Contract:**
+* `DriverVtable::{on_msg, on_flush, on_reply, on_unload}` run at **`Irql::Passive`** (may sleep and allocate pageable pool).
+* Registered `isr` runs at **`Irql::Device`** (non-blocking, non-pageable pool only).
+* Registered `dpc` runs at **`Irql::Dispatch`** (non-blocking, non-pageable pool only).
+* `HostApi::reply_msg` is safe from `Passive` or `Dispatch`.
+
+```rust
+pub const KDRV_ABI_VERSION: u32 = 1;
+
+#[repr(C)]
+pub struct ByteSlice { pub ptr: *const u8, pub len: usize }
+
+#[repr(C)]
+pub struct PciAddr { pub seg: u16, pub bus: u8, pub dev: u8, pub func: u8 }
+
+#[repr(C)]
+pub struct HostApi {
+    pub abi_version: u32,
+    pub driver_id: u32,
+    pub host_ctx: *mut core::ffi::c_void,
+
+    /* Pool, MMIO & DMA (21A) */
+    pub alloc: extern "C" fn(ctx: *mut core::ffi::c_void, size: usize, align: usize, non_paged: bool) -> *mut u8,
+    pub dealloc: extern "C" fn(ctx: *mut core::ffi::c_void, ptr: *mut u8, size: usize, align: usize),
+    pub map_mmio: extern "C" fn(ctx: *mut core::ffi::c_void, phys: u64, len: usize, out_va: *mut *mut u8) -> u32,
+    pub unmap_mmio: extern "C" fn(ctx: *mut core::ffi::c_void, va: *mut u8, len: usize) -> u32,
+    pub alloc_dma: extern "C" fn(
+        ctx: *mut core::ffi::c_void, len: usize, align: usize, max_phys: u64,
+        out_phys: *mut u64, out_va: *mut *mut u8,
+    ) -> u32,
+    pub dealloc_dma: extern "C" fn(ctx: *mut core::ffi::c_void, phys: u64, va: *mut u8, len: usize) -> u32,
+    pub dma_sync: extern "C" fn(ctx: *mut core::ffi::c_void, va: *mut u8, len: usize, to_device: bool) -> u32,
+
+    /* Scoped x86 Port I/O (amd64 only; returns DOS_ERR_UNSUPPORTED on aarch64) (22B) */
+    pub port_read_u8: extern "C" fn(ctx: *mut core::ffi::c_void, port: u16, out_val: *mut u8) -> u32,
+    pub port_write_u8: extern "C" fn(ctx: *mut core::ffi::c_void, port: u16, val: u8) -> u32,
+
+    /* PCI Discovery & Config Space (21A) */
+    pub pci_find: extern "C" fn(
+        ctx: *mut core::ffi::c_void, class_code: u32, class_mask: u32,
+        index: u32, out_addr: *mut PciAddr,
+    ) -> u32,
+    pub pci_read_cfg: extern "C" fn(ctx: *mut core::ffi::c_void, addr: PciAddr, offset: u16, width: u8, out_val: *mut u32) -> u32,
+    pub pci_write_cfg: extern "C" fn(ctx: *mut core::ffi::c_void, addr: PciAddr, offset: u16, width: u8, val: u32) -> u32,
+
+    /* IRQs */
+    pub register_irq: extern "C" fn(
+        ctx: *mut core::ffi::c_void, irq: u32,
+        isr: extern "C" fn(drv_ctx: *mut core::ffi::c_void) -> bool,
+        dpc: extern "C" fn(drv_ctx: *mut core::ffi::c_void),
+        drv_ctx: *mut core::ffi::c_void,
+    ) -> u32,
+
+    /* Server & Client Channel IPC (e.g., sys-fat -> \srv\blk0) (21A) */
+    pub publish_endpoint: extern "C" fn(ctx: *mut core::ffi::c_void, name: ByteSlice, out_chan: *mut u64) -> u32,
+    pub reply_msg: extern "C" fn(ctx: *mut core::ffi::c_void, chan: u64, tag: u16, msg: ByteSlice) -> u32,
+    pub open_channel: extern "C" fn(ctx: *mut core::ffi::c_void, srv_name: ByteSlice, out_chan: *mut u64) -> u32,
+    pub send_msg: extern "C" fn(ctx: *mut core::ffi::c_void, chan: u64, tag: u16, msg: ByteSlice) -> u32,
+
+    /* Time, Scheduling & Diagnostics (21A) */
+    pub query_time: extern "C" fn(ctx: *mut core::ffi::c_void, out_mono_ns: *mut u64, out_unix_ns: *mut u64) -> u32,
+    pub sleep_ms: extern "C" fn(ctx: *mut core::ffi::c_void, ms: u32),
+    pub yield_thread: extern "C" fn(ctx: *mut core::ffi::c_void),
+    pub log: extern "C" fn(ctx: *mut core::ffi::c_void, level: u8, text: ByteSlice),
+}
+
+#[repr(C)]
+pub struct DriverVtable {
+    pub abi_version: u32,
+    pub drv_ctx: *mut core::ffi::c_void,
+    pub on_msg: extern "C" fn(drv_ctx: *mut core::ffi::c_void, client: u64, chan: u64, tag: u16, req: ByteSlice),
+    pub on_flush: extern "C" fn(drv_ctx: *mut core::ffi::c_void, chan: u64, old_tag: u16),
+    pub on_reply: extern "C" fn(drv_ctx: *mut core::ffi::c_void, chan: u64, tag: u16, resp: ByteSlice),
+    pub on_unload: extern "C" fn(drv_ctx: *mut core::ffi::c_void) -> u32,
+}
+
+pub type DriverEntryFn = extern "C" fn(
+    host: *const HostApi,
+    cfg: ByteSlice,
+    out_vtable: *mut DriverVtable,
+) -> u32;
+```
+
+*Note:* `port_read_u8`/`port_write_u8` validate the port against the driver's resource allowlist in `dos-kdrv-loader` (e.g., `0x60`/`0x64` for `sys-ps2kbd.sys`). `dos-kdrv-sdk` wraps this raw ABI into `export_kdrv!(MyDriver);` bridging `dos-proto` against the `Server` trait with `ReqCtx`.
+
+### 7.2 `.sys` MVP Verification Checklist (9C) & M1 Driver Notes
+
+`dos-kdrv-loader` checks: (1) `dos_rtl::elf64` passes with `MT_KIND_SYS` and matching `e_machine`; (2) `kdrv_abi_version == 1`; (3) zero `DT_NEEDED`, no `PT_TLS`, no `DT_INIT_ARRAY`, `DT_RELA` `RELATIVE` only (`-z defs`); (4) packed LE `entry_offset` inside `RX` `PT_LOAD`; (5) strict $\text{W} \oplus \text{X}$, guard pages, and `flush_icache_range` before calling `entry_offset`.
+
+**M1 Out-of-Tree Ring 0 Drivers:**
+* **`sys-virtio-blk.sys` (31A):** Abstracts over both VirtIO-PCI (`amd64` QEMU) and VirtIO-MMIO (`aarch64` QEMU `virt`). Publishes `\srv\blk0`. Receives `cfg` (e.g., `transport=auto`) from Phase 1 boot bundle.
+* **`sys-fat.sys` (23B):** Talks to `\srv\blk0` via `open_channel`/`send_msg`. Includes a minimal `#![forbid(unsafe_code)]` MBR/GPT parser selecting the shared FAT32 ESP/`C:\` partition (or `part=<n>` from `cfg`/`attach_args`). Rejects reserved DOS names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with/without extension) and trailing dots/spaces (`DOS_ERR_INVALID_ARG`). Uses `query_time` for `mtime_ns`.
+* **`sys-ps2kbd.sys` (22B — `amd64` only, `boot = false`):** Loaded by `sm.exe` from `C:\drv\sys-ps2kbd.sys`. Uses scoped `port_read_u8`/`port_write_u8` (`0x60`/`0x64`) and `register_irq(1, ...)` (routed via MADT ISO in `dos-hal-acpi`). Translates Set 1 scancodes (Shift/Ctrl/Alt/Enter/Backspace) to UTF-8 in a bounded ring buffer and publishes `\srv\kbd0` (merged into `\dev\cons` by `ConsoleInputHook`). Fails probe gracefully if no i8042 exists.
+
+### 7.3 5-Step Unload Quiesce Protocol (`DosUnloadDriver`)
+
+1. **Delist** endpoint from `\srv\`.
+2. **Drain & Flush:** Reject new requests with `DOS_ERR_UNLOADING`; issue `Tflush` (`on_flush`); wait until active `fid`s and in-flight count reach `0`.
+3. **Silence hardware:** Mask/unregister IRQ, quiesce DMA, run grace barrier ensuring no CPU remains in ISR/DPC.
+4. **Teardown callback:** Call `on_unload(drv_ctx)`; abort if non-`DOS_OK` unless forced.
+5. **Audit & unmap:** Check `DriverId` tracked resources (pool, MMIO, DMA, port allowlist); refuse unmapping leaked DMA; unmap and free `RX`/`R`/`RW` pages.
+
+---
+
+## 8. Boot Sequence & Kernel Initialization (`boot/efi` -> `doskrnl/ex`)
+
+1. **UEFI Bootloader (`bootx64.efi` / `bootaa64.efi`):** Validates `doskrnl.exe` (`MT_KIND_KRNL`) + `boot.bnd` (`sys-virtio-blk.sys`, `sys-fat.sys`), separates RAM HHDM and MMIO maps, exits boot services, jumps with `BootInfo`.
+2. **Phase 0 (`dos-exec`):** Initialize `dos-hal` (`early_console` TX/RX up first) -> `dos-ke` (static/intrusive init, no heap) -> `dos-mm-core` (wire `PageFaultHandler`, remove identity trampoline, reclaim `BootReclaimable`) -> `dos-mm-section` -> `dos-msg` -> `dos-ns` -> `dos-ps`.
+3. **Phase 1 (`dos-exec`):**
+   * Wire `SyscallHandler`.
+   * Initialize `dos-kdrv-loader` + built-in servers (`\proc\`, `\env\`, `\srv\`, `\vol\`, `\pipe\`, `\dev\`, `\net\`) and wire `EndpointPublisher`, `KdrvControlHook`, `ConsoleInputHook`, `NetDeviceHook`.
+   * Load `sys-virtio-blk.sys` (`cfg = "transport=auto"`) and `sys-fat.sys` (`cfg = "blk=blk0;part=auto"`) from RAM `boot.bnd`.
+   * Mount `C:\` via `dos-ns` (`attach_args = ""`).
+   * Cache `C:\lib\dos.dll` section; bind `\lib\` -> `C:\lib\` (snapshot bind).
+   * Free RAM `BootBundle` pages back to `dos-mm-core`.
+   * Open `C:\sys\sm.exe` read-only and spawn via `DosCreateProcess` (`cap_mask = DOS_CAP_ALL`).
+
+---
+
+## 9. Verification Requirements & Deferred Scope
+
+* `cargo xtask check-deps`: Verifies DAG edges (incl. `base/bootabi`, `dos-ring` zero deps, `dos-srv-net` -> `dos-mm-core`) and zero unallowlisted external deps.
+* `cargo xtask check-safety`: Verifies `#![forbid(unsafe_code)]`, `SAFETY.md` files, deny lints, **and audits `smoltcp` + transitives' actual `unsafe` footprint** (**24A**).
+* `cargo xtask check-elf`: Validates `doskrnl.exe` (`MT_KIND_KRNL`), `sys-virtio-blk.sys`, `sys-fat.sys`, and `amd64`-only `sys-ps2kbd.sys`.
+* `cargo xtask check-aarch64`: Compile-checks `doskrnl.exe` (`aarch64` QEMU `virt`), `bootaa64.efi`, `dos.dll`, `sys-virtio-blk.sys`, `sys-fat.sys` (excludes `sys-ps2kbd.sys`, **11A** / **22B**).
+* `cargo xtask test-qemu`: Automated QEMU/OVMF `amd64` smoke test covering `COM1` RX, `cmd.exe` commands, and `a.exe | b.exe`.
+* **Deferred past M1:** Phase 2 `BackingPager` (**4A**), SMP/IPI (**5A**), driver crypto (**9C**), live NIC + IPv4 TCP/UDP (**24A**), `DOS_WAIT_SHARED` (**18A**), bare-metal `dos-hal-pc` & Pi 4 `dos-hal-rpi`, in-house TCP/IP stack.

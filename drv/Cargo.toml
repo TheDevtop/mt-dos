@@ -1,0 +1,13 @@
+[workspace]
+resolver = "3"
+members = [
+    "sys/fs/fat",
+    "sys/hid/ps2kbd",
+    "sys/st/vblk",
+]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

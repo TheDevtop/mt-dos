@@ -1,0 +1,12 @@
+[package]
+name = "cmd"
+version = "0.1.0"
+edition.workspace = true
+
+[[bin]]
+name = "cmd"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]

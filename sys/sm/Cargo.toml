@@ -1,0 +1,12 @@
+[package]
+name = "sm"
+version = "0.1.0"
+edition.workspace = true
+
+[[bin]]
+name = "sm"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]

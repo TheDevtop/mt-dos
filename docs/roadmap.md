@@ -1,0 +1,155 @@
+# MT-DOS Complete Roadmap
+
+| Field | Value |
+| :--- | :--- |
+| **Document Version** | 1.1 (Aligned to Specs v2.1 / v1.1 & Decisions `1A`–`33A` / `22B`) |
+| **Primary Bring-Up Target** | `amd64` QEMU/OVMF + shared GPT FAT32 disk image (**11A**, **23B**) |
+| **CI Compile-Check Target** | `aarch64` QEMU `virt` on every change (**11A**) |
+| **Milestone 2 Hardware Target** | Raspberry Pi 4 / 400 (`aarch64`, BCM2711 UEFI) |
+
+**Companion Documents:**
+* `mtdos-design.md` — Philosophy, hard constraints, DAG, ELF64, `dos-proto`, `dos.h` v1, and `sm.exe`/`cmd.exe`
+* `dosdll-design.md` — `dos.dll` (`dosdll/`), `Ldr*` loader, slab heap, static TLS, and C ABI
+* `boot-design.md` — UEFI bootloaders (`bootx64.efi`, `bootaa64.efi`), `BootInfo` (`dos-boot-abi`), and `boot.bnd` (`MTDB`)
+* `doskrnl-design.md` — Kernel internals, HAL, global lock ranks, subsystems, `HostApi`/`DriverVtable`, drivers, and boot sequence
+
+---
+
+## Verification Gates (`xtask`)
+
+Keep these passing at every step:
+- [ ] `cargo xtask check-deps` — Zero external crates in `base/` and `doskrnl/` (except Option Y `smoltcp` + exact allowlist in `doskrnl/sv/net`), strict DAG edges (incl. `base/bootabi`, `dos-ring` zero deps, `dos-srv-net` → `dos-mm-core`, `drv/` excluded)
+- [ ] `cargo xtask check-safety` — `#![forbid(unsafe_code)]` on default crates; deny lints + `SAFETY.md` on authorized `unsafe` crates; explicit `unsafe` audit report for `smoltcp` + allowlisted transitives (**24A**)
+- [ ] `cargo xtask check-elf` — Valid `dos_rtl::elf64` 10-point check, `-z separate-code`, $\text{W} \oplus \text{X}$, non-exec `PT_GNU_STACK`, `DT_RELA` only, `PT_NOTE` (`namesz = 7`, exact `MT_KIND_KRNL`/`EXE`/`DLL`/`SYS`), zero `DT_NEEDED`/`PT_TLS`/`DT_INIT_ARRAY`/undefs on `doskrnl.exe` & `sys-*.sys`, zero `DT_NEEDED`/`PT_TLS` on `dos.dll`, and `sm.exe`/`cmd.exe` linking **only `dos.dll`**
+- [ ] `cargo xtask check-aarch64` — Compile-checks `bootaa64.efi`, `doskrnl.exe` (`aarch64` QEMU `virt`), `dos.dll`, `sys-virtio-blk.sys`, `sys-fat.sys`, `sm.exe`, `cmd.exe` (excludes `amd64`-only `sys-ps2kbd.sys`, **11A**, **22B**)
+- [ ] `cargo xtask test-qemu` — Automated `amd64` QEMU/OVMF boot over shared GPT FAT32 image (**23B**) and interactive `COM1` RX smoke tests (**22B**)
+
+---
+
+## Milestone 1 — Boot to `cmd.exe` + Pipe (`amd64` QEMU/OVMF)
+
+Complete slices strictly in order (**Slice 0 → Slice 6**):
+
+### Slice 0 — Scaffolding
+- [x] Root workspace `Cargo.toml` and excluded `drv/Cargo.toml`
+- [x] Target specs and linker scripts (`tgt/{amd64,aarch64}-unknown-mtdos.json`, `tgt/{krnl,dll,exe,sys}.ld`)
+- [x] Empty crate tree matching canonical layout (incl. `base/bootabi` per **30B** and `drv/sys/hid/ps2kbd` per **22B**)
+- [x] Stub `xtask` (`check-deps`, `check-safety`, `check-elf`, `check-aarch64`)
+
+### Slice 1 — Layer 0 (`base/*`)
+- [ ] `dos-abi` (`DosStatus` incl. `DOS_ERR_BUFFER_TOO_SMALL`, syscall IDs, `PT_NOTE` tags incl. `MT_KIND_KRNL = 0x4D54_0004` **25A**, `DOS_CAP_*` **16A**, `DOS_BIND_CREATE`, `DOS_WAIT_PRIVATE`/`SHARED` **18A**, flags)
+- [ ] `dos-boot-abi` (`base/bootabi` **30B**: `#![forbid(unsafe_code)]`, `BootInfo` = `176` B, `BootFramebuffer` = `48` B w/ `red`/`green`/`blue`/`reserved` masks, `BootMemoryRegion`, `MTDB` v1 structs)
+- [ ] `dos-proto` (7-byte LE codec, `Qid`, length-prefixed `Stat` min `37` B without duplicate `kind`, `ReqCtx { client, tag }` **20A**, `Server` trait, `MAX_MSIZE`, `Tflush`/`Twalk`/`Tcreate`/`Tremove`/`Twrite` `APPEND` rules, `Twstat` sentinels + round-trip & malformed-input unit tests)
+- [ ] `dos-rtl` (phdr-only `elf64` 10-point validator: `p_vaddr + p_memsz` overflow, non-overlapping `PT_LOAD`, `DT_RELA` only, `e_entry` in `RX`, `PT_DYNAMIC`/`PT_NOTE` bounds, `namesz = 7`, exact `MT_KIND_*`, packed unaligned LE `entry_offset`; plus `#![forbid(unsafe_code)]` `dos_rtl::fdt` scanner **31A** + malformed-input unit tests)
+- [ ] `dos-ring` (zero deps **33A**, lock-free SPSC/MPSC rings, single-snapshot atomic index reads before masking + `SAFETY.md`)
+- [ ] `dos-kdrv-abi` (`#[repr(C)]` `HostApi` v1 with IPC, PCI config R/W, `unmap_mmio`/`dealloc_dma`, DMA align/mask/sync, scoped port I/O **22B**, time, sleep/yield; `DriverVtable` w/ `on_flush` & `on_reply`; `Irql::Passive` contract; `KDRV_ABI_VERSION = 1` **21A**)
+
+### Slice 2 — `dos-hal` & UEFI Boot
+- [ ] `dos-hal` traits (object-safe `HalCpuCore` + static `HalCpu` w/ `set_user_tp` and `copy_from_user`/`copy_to_user` enforcing lower-half VA bounds, nested SMAP/PAN & fault-fixup; `HalPlatform` w/ `EarlyConsole::try_read_byte` **22B**; `HalFirmware` consuming `dos-boot-abi`)
+- [ ] `dos-hal-amd64` (paging, `CR3`, `FS.base`, SMAP/fixup, port I/O, syscall trap), `dos-hal-vm` (`COM1` TX/RX ring **22B**), and `dos-hal-acpi` (RSDP + MADT ISO overrides routing ISA IRQ 1 **22B**)
+- [ ] Compile-check stubs for `dos-hal-aarch64` and `dos-hal-dt` (consuming `dos_rtl::fdt` **31A**)
+- [ ] `boot/vid` (`Rgbx8888`, `Bgrx8888`, `Bitmask` w/ masks, checked blitting, RAM shadow / clear-and-wrap scroll) and `boot/efi` (`bootx64.efi`, `bootaa64.efi` w/ EL2→EL1h drop & `dos_rtl::fdt` UART discovery; validates `MT_KIND_KRNL` **25A** & `MTDB` UTF-8/no-dups; RAM-only HHDM + separate MMIO map; 128/256 KiB boot stack; `GetMemoryMap` retry loop resetting `map_size`, `desc_size` stepping, `EfiLoaderData` split) booting QEMU/OVMF to serial `"MT-DOS boot ok"`
+
+### Slice 3 — Kernel Core (Layers 1–2)
+- [ ] `dos-ke` (static/intrusive Phase 0 init, `PerCpu`, `Irql`, global lock-rank table `10`–`255` + debug assertions, scheduler, DPCs, 4-byte-aligned `DOS_WAIT_PRIVATE` futexes **18A**, per-thread completion rings w/ submit slot reservation **17A**, `PageFaultHandler` / `SyscallHandler`)
+- [ ] `dos-mm-core` (PFN DB, reclaim `BootReclaimable` & drop identity trampoline, page tables, IRQL-gated pools, DMA align/mask/sync, MMIO, kernel bounce buffers for async I/O **17A**)
+- [ ] `dos-mm-section` (VADs, `DosReserveRange`, `desired_addr` `DosMapView`, `DosUnmapView(addr, len)`, eager `Tread` COW file-backed sections **13A**, `DosMapRing`, `dos.dll` cache slot, reserved `BackingPager` hook per **4A**)
+- [ ] `dos-msg` (auto `Tversion`, `ReqCtx` + `(client, fid)`/`(client, tag)` remapping, ordered `Tflush` settling `old_tag` before `Rflush` **20A**, opaque `section_id` `Tring`/`Rring`, queue/`msize` bounds)
+- [ ] `dos-ns` (split refcounted `MountTable` w/ `root_fid` clone on `DOS_NS_COPY` from per-process `ProcessIoState` w/ original-case `cwd` & `drive_cwds` **19A**, reject `/` & `\0`, `..` clamping, ASCII case folding **2A**, unions + `DOS_BIND_CREATE` `MCREATE`, snapshot `DosBind`, `Tcreate` `dir_fid` clone, `Tremove` always clunks + unit tests)
+- [ ] `dos-ps` (`DosCreateProcess` w/ `DOS_CAP_SPAWN` & drop-only `cap_mask` **16A**, read-only borrowed `exe_fid` checking `MT_KIND_EXE` **25A**, `DOS_NS_SHARE`/`COPY`/`CLEAN`, deep-copy/rebase `DosStartupInfo`, `DosWaitProcess`/`DosWaitThread`/`DosCloseHandle`, kernel-assisted `DosExitThread` stack/TLS teardown, thread 0 at `LdrInitializeThunk`)
+
+### Slice 4 — Kernel Servers, Driver Loader & M1 `sys-*.sys` (Layers 3–4)
+- [ ] Built-in `#![forbid(unsafe_code)]` servers: `dos-srv-{srv,proc,env,vol,dev,pipe}` (incl. `ReqCtx::client` scoping in `\env\` & `\vol\`, `DosPostSrv` pipe-post support in `\srv\` **15A**, `ConsoleInputHook` merging `COM1` RX + `\srv\kbd0` in `\dev\cons` **22B**, `KdrvControlHook`)
+- [ ] `dos-srv-net` (`dos-mm-core` edge, `NetDeviceHook`, `NetEngine` trait + audited `smoltcp` Option Y **24A**, loopback/stub only in M1)
+- [ ] `dos-kdrv-loader` (**9C** checks, packed LE `entry_offset`, `DriverId` resource & port-I/O allowlist tracker **22B**, $\text{W} \oplus \text{X}$ + guard pages, `flush_icache_range`, 5-step unload quiesce w/ `on_flush`)
+- [ ] `dos-exec` (Phase 0/1 boot order, wire `PageFaultHandler`, `SyscallHandler`, `EndpointPublisher`, `KdrvControlHook`, `ConsoleInputHook`, `NetDeviceHook`; load `boot.bnd` drivers, mount `C:\`, cache `C:\lib\dos.dll`, bind `\lib\`, reclaim `BootBundle`, spawn `C:\sys\sm.exe` read-only with `DOS_CAP_ALL`)
+- [ ] `sdk/kdrv` (`export_kdrv!` bridging `dos-proto` / `ReqCtx`)
+- [ ] Out-of-tree M1 drivers (static `compiler_builtins` + `#[panic_handler]`):
+  - [ ] `sys-virtio-blk.sys` (VirtIO-PCI on `amd64` + VirtIO-MMIO on `aarch64` **31A**)
+  - [ ] `sys-fat.sys` (channel IPC to `\srv\blk0`, minimal MBR/GPT parser for shared GPT FAT32 image **23B**, `query_time` `mtime_ns`, reserved DOS name rejection)
+  - [ ] `sys-ps2kbd.sys` (`amd64` only, `boot = false`, scoped port `0x60`/`0x64` + IRQ 1 via MADT ISO, Set 1 → UTF-8 → `\srv\kbd0`, graceful probe failure on headless **22B**)
+
+### Slice 5 — `dos.dll` & `dos-std`
+- [ ] `dosdll/{sys,rt,ldr,dll}` exporting full `dos.h` v1 (**14A**: incl. `DosWaitProcess`, `DosWaitThread`, `DosCloseHandle`, `DosSetCwd`/`DosGetCwd`, `DosWstat`, `DosMapRing`, `DosSetThreadPointer`, `DosPostSrv`, `DosReserveRange`, `desired_addr`/`len`, `cap_mask`) with zero `DT_NEEDED` and zero `PT_TLS`
+- [ ] `dos-dll-rt` (segregated-freelist/slab arena over 64 KiB–1 MiB sections **29A**, static `PT_TLS` + `DosSetThreadPointer`, `DosExitProcess` wrapper running `DT_FINI_ARRAY` before raw exit trap **28A**, `DosAbort` bypassing destructors)
+- [ ] `dos-dll-ldr` (no GOT/`PT_TLS` pre-Step 2, pre-seeded `dos.dll`, `DosReserveRange` multi-segment mapping **13A**, `\lib\`-only search **27A**, `DF_BIND_NOW`, $\text{W} \oplus \text{X}$ + `PT_GNU_RELRO`, reject circular `DT_NEEDED` w/ `DOS_ERR_BAD_FORMAT` & return `DOS_ERR_BUSY` on `LdrUnload(dos.dll)` **26B**, forbid `PT_TLS` in `LdrLoad` DLLs in M1 **27A**, `DT_INIT_ARRAY`/`DT_FINI_ARRAY`)
+- [ ] `sdk/std` (`#![no_std]` safe wrapper over `dos.dll`, RAII `DosFid`/`DosHandle`, `GlobalAlloc` over `(ptr, size, align)`)
+
+### Slice 6 — `sm.exe`, `cmd.exe`, Interactive Input & Sign-Off
+- [ ] `C:\sys\sm.exe` (`#![no_std]` + `dos-std`, safe TOML parser for `C:\cfg\drivers.toml` & line parser for `C:\cfg\mounts` per **3A**, skips `boot = true` & mismatched `arch` **33A**, loads `sys-ps2kbd.sys` gracefully on `amd64` **22B**, launches `C:\sys\cmd.exe` and waits via `DosWaitProcess`)
+- [ ] `C:\sys\cmd.exe` (`dir`, `type`, `cd` via `DosSetCwd`/`DosGetCwd`, `echo`, `exit`, `a.exe | b.exe` via `DosPipe` + `DosCreateProcess` + `DosWaitProcess`)
+- [ ] Test binaries `a.exe` / `b.exe` and single GPT FAT32 disk image (**23B**) in `xtask test-qemu`
+
+### Milestone 1 Acceptance Criteria (DoD)
+- [ ] `check-deps`, `check-safety`, `check-elf`, `check-aarch64`, and `test-qemu` exit `0`
+- [ ] QEMU/OVMF boots `bootx64.efi` → `doskrnl.exe` (`MT_KIND_KRNL`, single-core, SMP-ready `PerCpu` & global lock ranks per **5A**)
+- [ ] `\proc\`, `\env\`, `\srv\`, `\vol\`, `\pipe\`, and `\net\` (loopback/stub **24A**) respond to `Twalk`/`Topen`/`Tread`/`Tclunk`
+- [ ] `dos-kdrv-loader` loads `sys-virtio-blk.sys` + `sys-fat.sys` from `boot.bnd` and `dos-ns` mounts `C:\` from the shared GPT FAT32 image (**23B**)
+- [ ] `C:\sys\sm.exe` and `C:\sys\cmd.exe` run linking **only `dos.dll`** (**8A**)
+- [ ] Interactive typing works over both `COM1` serial RX (`test-qemu`) and QEMU GUI window (`sys-ps2kbd.sys`, **22B**)
+- [ ] `dir C:\` lists `README.TXT`, `EFI`, `MT-DOS`, `bin`, `cfg`, `drv`, `lib`, `sys`
+- [ ] `type C:\README.TXT` prints expected file contents and `cd` updates `cwd` via `DosSetCwd`/`DosGetCwd`
+- [ ] `dir \vol\` lists `C`
+- [ ] `a.exe | b.exe` completes cleanly over a full-duplex `DosPipe` with `DosWaitProcess` and EOF teardown
+
+---
+
+## Milestone 2 — Working on Raspberry Pi 4 / 400 (`aarch64`)
+
+Bring MT-DOS from `aarch64` compile-check up to running interactively on real Raspberry Pi 4 and Pi 400 hardware:
+
+- [ ] Complete `dos-hal-aarch64` for live EL1 execution (MMU/page tables, exceptions, timers, `TPIDR_EL0`, cache clean/invalidate for non-coherent DMA **21A**, `svc #0` syscall trap stubs in `dos-dll-sys`, PAN + fault-fixup)
+- [ ] Complete `dos-hal-dt` (consuming `dos_rtl::fdt` **31A**) and `dos-hal-rpi` (BCM2711 GIC/interrupt controller, timers, clocks, mailboxes, `dma_constraints`, power/reboot)
+- [ ] Finalize `bootaa64.efi` (`boot/efi`, `boot/vid`) for Pi 4 / 400 UEFI firmware: EL2→EL1h drop (`HCR_EL2.E2H`, `CNTVOFF_EL2`, `MDCR_EL2`, `CPTR_EL2`, `VBAR_EL1`, `TGran4`/`PARange`), `dos_rtl::fdt` UART discovery (`Pl011` / `MiniUart`), separate MMIO/FB map, `boot.bnd` on shared GPT FAT32 microSD image (**23B**)
+- [ ] Working early console via Pi UART and GOP framebuffer output (`\dev\cons`)
+- [ ] `sys-dt.sys` Device Tree bus driver (`drv/sys/bus/dt`)
+- [ ] SD/eMMC boot storage driver + `sys-fat.sys` (`aarch64`) mounting `C:\` from the shared GPT FAT32 microSD card (**23B**)
+- [ ] Build `dos.dll`, `C:\sys\sm.exe`, and `C:\sys\cmd.exe` for `aarch64-unknown-mtdos`
+- [ ] `sdk/udrv` core helpers for Ring 3 `udrv-*.exe` drivers: Plan 9 pipe-post publishing via `DosPipe` + `DosPostSrv` (**15A**), `DOS_NS_CLEAN` sandboxes, and `DOS_CAP_HW_ACCESS` direct-DMA mode (**16A**, **32A** — documented non-DMA-isolated without IOMMU)
+- [ ] USB & HID input so the Pi 400 built-in keyboard (and Pi 4 USB keyboard/mouse) works in `cmd.exe` (`udrv-xhci.exe`, `udrv-kbd.exe`, `udrv-mou.exe`)
+- [ ] Ethernet driver (`sys-bcmgenet.sys` or `udrv-genet.exe`) wired to `dos-srv-net` via `NetDeviceHook` + live `smoltcp` IPv4 TCP/UDP (**24A**)
+
+### Milestone 2 Acceptance Criteria (DoD)
+- [ ] Real Raspberry Pi 4 / 400 boots `bootaa64.efi` → `doskrnl.exe` from microSD
+- [ ] `sys-fat.sys` mounts `C:\` from the SD card and `dir \vol\` lists `C`
+- [ ] `sm.exe` parses `C:\cfg\drivers.toml`, spawns Ring 3 drivers via `DosPostSrv` (**15A**), and launches `cmd.exe` on screen (framebuffer + UART)
+- [ ] Typing commands on the Pi 400 keyboard (or USB keyboard on Pi 4) executes `dir`, `type`, `cd`, and `a.exe | b.exe`
+- [ ] `xtask check-deps`, `check-safety`, and `check-elf` pass for `aarch64` builds
+
+---
+
+## Milestone 3 — Remaining Deferred Items
+
+### Custom Primary Filesystem & Partition Split
+- [ ] Design custom MT-DOS primary filesystem specification (no NTFS)
+- [ ] Extract partition filter (`sys-part.sys`) from `sys-fat.sys` (**23B**) and split separate ESP and `C:\` partitions
+- [ ] Implement custom primary filesystem `.sys` driver and carry it in `boot.bnd` + mount tooling
+
+### Additional Platforms & Hardware Drivers
+- [ ] `dos-hal-pc` bare-metal `amd64` PC platform HAL (incl. UEFI `SetVirtualAddressMap` if runtime services are used)
+- [ ] Ring 0 `sys-*.sys` drivers: `sys-pci`, `sys-nvme`, `sys-ahci`, `sys-e1000e`, `sys-virtio-net`
+- [ ] Ring 3 `udrv-*.exe` drivers: `fs/{exfat,iso}`, `net/{e1000,vnet,usb}`, `av/{gpu,aud}`
+
+### Networking & User-Space Utilities
+- [ ] `C:\cfg\net.toml` parsing in `sm.exe`
+- [ ] `dns.exe` (`\net\cs` resolver) and `tls.exe` (TLS proxy over `\net\tcp\<id>\data`)
+- [ ] IPv6 and DHCP support inside `dos-srv-net`
+- [ ] Replace `smoltcp` inside `dos-srv-net` with an in-house `#![forbid(unsafe_code)]` TCP/IP stack behind `NetEngine`
+- [ ] Standalone CLI utilities (`C:\bin\util-{dir,type,copy,mount,bind,ps,ns,drvctl,fmt,chk}.exe`)
+
+### Kernel Maturity & Security
+- [ ] Unified kernel/FS page cache via the reserved `BackingPager` trait (**4A** Phase 2, replacing M1 eager `Tread` COW copies)
+- [ ] SMP Application Processor (AP) bring-up, multi-core scheduling on `PerCpu`, TLB IPI shootdowns, and multi-core global lock-rank verification (**5A** Phase 2)
+- [ ] SHA-256 manifest pinning, Ed25519 signature verification for `sys-*.sys` and `boot.bnd`, and UEFI Secure Boot compatibility (**9C** Phase 2)
+- [ ] IOMMU-isolated DMA domains for Ring 3 `udrv-*.exe` drivers upgrading `DOS_CAP_HW_ACCESS` direct-DMA mode (**32A** Phase 2)
+- [ ] Cross-process shared-section futex keying via `DOS_WAIT_SHARED` (**18A**)
+
+### Language & Standard Library Ecosystem
+- [ ] `sdk/crt` optional C runtime targeting `dos.dll` (malloc size headers for `free(ptr)` over `dos-dll-rt` **29A**)
+- [ ] Upstream Rust `library/std` PAL (`pal::mtdos`, **8A** Phase 2) linking only `dos.dll`
+- [ ] Dynamic TLS (`DTV`, `__tls_get_addr`, `R_AARCH64_TLSDESC`) for runtime `LdrLoad` DLLs (**27A** Phase 2)
+
+### Graphics & Windowing Stack
+- [ ] `\dev\draw` and `\dev\mouse` backing servers
+- [ ] `sdk/draw` (`dos-draw`) client library
+- [ ] `wm.exe` Plan 9 `rio`-style window manager (`sys/wm`)
