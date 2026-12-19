@@ -410,6 +410,9 @@ dependencies = [
 [[package]]
 name = "sdk-std"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+]
 
 [[package]]
 name = "smoltcp"
@@ -482,6 +485,14 @@ dependencies = [
 [[package]]
 name = "usr-sm"
 version = "0.1.0"
+
+[[package]]
+name = "usr-stdtest"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "sdk-std",
+]
 
 [[package]]
 name = "xtask"

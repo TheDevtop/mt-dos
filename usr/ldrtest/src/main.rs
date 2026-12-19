@@ -21,6 +21,11 @@ use base_abi::*;
 unsafe extern "C" {
     fn DosWrite(fid: u32, offset: u64, buf: DosBuf, out_written: *mut usize) -> DosStatus;
     fn DosGetCwd(out: DosMutBuf, out_len: *mut usize) -> DosStatus;
+    fn DosWalk(path: DosStr, flags: u32, out_fid: *mut u32, out_qid: *mut DosQid) -> DosStatus;
+    fn DosOpen(fid: u32, mode: u8, out_iounit: *mut u32) -> DosStatus;
+    fn DosClunk(fid: u32) -> DosStatus;
+    fn DosCreateProcess(exe_fid: u32, startup: *const DosStartupInfo, ns_flags: u32, cap_mask: u32, out: *mut u64) -> DosStatus;
+    fn DosWaitProcess(proc_: u64, timeout_ns: u64, out_exit_code: *mut i32) -> DosStatus;
     fn DosCreateThread(entry: unsafe extern "C" fn(*mut c_void), arg: *mut c_void, stack_size: usize, out: *mut u64) -> DosStatus;
     fn DosWaitThread(thread: u64, timeout_ns: u64, out_exit_code: *mut i32) -> DosStatus;
     fn DosCloseHandle(handle: u64) -> DosStatus;
@@ -170,5 +175,37 @@ fn run(info: &DosStartupInfo) -> Result<(), &'static [u8]> {
     // SAFETY: b and n are live for the call.
     let r = unsafe { DosGetCwd(DosMutBuf { ptr: b.as_mut_ptr() as usize, len: b.len() }, &mut n) };
     check(b"DosGetCwd", r == DOS_OK && b.get(..n) == Some(b"C:\\".as_slice()))?;
+
+    // stdtest.exe runs sdk-std, on this process's stdio.
+    let path = b"C:\\DOS\\Programs\\stdtest.exe";
+    let (mut f, mut q, mut iounit) = (0, DosQid { kind: 0, _pad: [0; 3], version: 0, path: 0 }, 0);
+    // SAFETY: path, f and q are live for the call.
+    check(b"DosWalk stdtest.exe", unsafe { DosWalk(s(path), 0, &mut f, &mut q) } == DOS_OK)?;
+    let argv = [s(path)];
+    let st = DosStartupInfo {
+        abi_version: DOS_API_VERSION,
+        flags: 0,
+        stdin_fid: info.stdin_fid,
+        stdout_fid: info.stdout_fid,
+        stderr_fid: info.stderr_fid,
+        argc: 1,
+        argv: argv.as_ptr() as usize,
+        cwd: DosStr { ptr: 0, len: 0 },
+        cap_mask: DOS_CAP_ALL,
+        reserved0: 0,
+    };
+    let mut h = 0;
+    // SAFETY: iounit, st, argv and h are live for the calls; the kernel
+    // copies the startup info.
+    let r = unsafe { DosOpen(f, 0, &mut iounit) == DOS_OK && DosCreateProcess(f, &st, DOS_NS_COPY, DOS_CAP_ALL, &mut h) == DOS_OK };
+    // SAFETY: no memory is passed.
+    let _ = unsafe { DosClunk(f) };
+    check(b"DosCreateProcess", r)?;
+    code = -1;
+    // SAFETY: code is live for the call.
+    let r = unsafe { DosWaitProcess(h, DOS_TIMEOUT_INFINITE, &mut code) };
+    // SAFETY: no memory is passed.
+    let _ = unsafe { DosCloseHandle(h) };
+    check(b"stdtest.exe", r == DOS_OK && code == 0)?;
     Ok(())
 }

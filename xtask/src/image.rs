@@ -173,7 +173,9 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
     fs::copy(root.join("target/amd64-unknown-mtdos/debug/libdos.so"), &dll).map_err(|e| format!("{}: {e}", dll.display()))?;
     // Exes link against dos.dll by its file name (-l:dos.dll).
     let lib = format!("-L{}", out.display());
-    build_elf(root, root, "amd64", "usr-ldrtest", "exe.ld", "--bins", &[&lib])?;
+    for p in ["usr-ldrtest", "usr-stdtest"] {
+        build_elf(root, root, "amd64", p, "exe.ld", "--bins", &[&lib])?;
+    }
     let dd = drv.join("target/amd64-unknown-mtdos/debug");
     // sys-test.sys and sys-ps2kbd.sys are for test-qemu's checks, not
     // boot-critical; sm.exe will load sys-ps2kbd.sys from \drv\.
@@ -203,6 +205,7 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
         (dll, "/DOS/Library/dos.dll"),
         // Until sm.exe is written (roadmap Slice 6).
         (root.join("target/amd64-unknown-mtdos/debug/ldrtest"), "/DOS/Programs/sm.exe"),
+        (root.join("target/amd64-unknown-mtdos/debug/stdtest"), "/DOS/Programs/stdtest.exe"),
     ];
     for (src, dst) in copies {
         run(Command::new("mcopy").arg("-o").arg("-i").arg(&part).arg(src).arg(img(dst)))?;
@@ -241,7 +244,7 @@ const README: &str = "Welcome to MT-DOS.\n";
 const KEYS: &str = "sendkey h\nsendkey i\nsendkey ret\n";
 
 // What the boot must print, in order. ldrtest stands in for sm.exe.
-const EXPECT: [&str; 35] = [
+const EXPECT: [&str; 36] = [
     "MT-DOS boot ok",
     "doskrnl ok",
     "hal: gdt idt ok",
@@ -274,6 +277,7 @@ const EXPECT: [&str; 35] = [
     "kbd: ready",
     "drv: ps2kbd ok",
     "sys-virtio-blk: blk0: ",
+    "stdtest: ok",
     "ldrtest: ok",
     "ldrtest: fini",
     "boot: C:\\DOS\\Programs\\sm.exe exited 0",

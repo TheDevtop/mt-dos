@@ -19,6 +19,9 @@ SECTIONS
 	   phdrs and PT_DYNAMIC of an image the kernel mapped at its vaddr 0. */
 	. = SIZEOF_HEADERS;
 	.rodata : { *(.rodata .rodata.*) } :rodata
+	/* Named, or the linker would put them after .mtnote and in PT_NOTE. */
+	.eh_frame_hdr : { *(.eh_frame_hdr) } :rodata
+	.eh_frame : { KEEP(*(.eh_frame)) } :rodata
 	.mtnote : { KEEP(*(.mtnote)) } :rodata :note
 	.dynsym : { *(.dynsym) } :rodata
 	.dynstr : { *(.dynstr) } :rodata

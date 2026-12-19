@@ -39,6 +39,7 @@ members = [
     "usr/cmd",
     "usr/ldrtest",
     "usr/sm",
+    "usr/stdtest",
     "xtask",
 ]
 exclude = ["drv"]

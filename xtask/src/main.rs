@@ -117,6 +117,7 @@ const DAG: &[(&str, &[&str])] = &[
     ("usr-sm", &["sdk-std", "base-abi", "base-proto"]),
     ("usr-cmd", &["sdk-std", "base-abi", "base-proto"]),
     ("usr-ldrtest", &["base-abi"]),
+    ("usr-stdtest", &["sdk-std", "base-abi"]),
 ];
 
 const SYS_DEPS: &[&str] = &["sdk-kdrv", "base-kabi", "base-proto", "base-abi"];
@@ -139,6 +140,7 @@ const FORBID: &[&str] = &[
     "doskrnl-sv-net",
     "usr-sm",
     "usr-cmd",
+    "usr-stdtest",
 ];
 
 const MPL: &str = "This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.";
