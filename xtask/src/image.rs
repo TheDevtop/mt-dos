@@ -32,8 +32,9 @@ fn cargo(dir: &Path) -> Command {
     c
 }
 
-/// Builds one package for an mtdos target, linked with the given script.
-pub fn build_elf(root: &Path, ws: &Path, arch: &str, pkg: &str, script: &str, kind: &str) -> Result<(), String> {
+/// Builds one package for an mtdos target, linked with the given script
+/// and extra linker arguments.
+pub fn build_elf(root: &Path, ws: &Path, arch: &str, pkg: &str, script: &str, kind: &str, args: &[&str]) -> Result<(), String> {
     let spec = root.join(format!("tgt/{arch}-unknown-mtdos.json"));
     let ld = format!("-Clink-arg=-T{}", root.join("tgt").join(script).display());
     let mut c = cargo(ws);
@@ -43,6 +44,9 @@ pub fn build_elf(root: &Path, ws: &Path, arch: &str, pkg: &str, script: &str, ki
     // assertions stay on.
     c.args(["--config", "profile.dev.opt-level=1"]);
     c.args(["-p", pkg, kind, "--", &ld]);
+    for a in args {
+        c.arg(format!("-Clink-arg={a}"));
+    }
     run(&mut c)
 }
 
@@ -157,13 +161,19 @@ fn read(p: &Path) -> Result<Vec<u8>, String> {
 pub fn build(root: &Path) -> Result<PathBuf, String> {
     let drv = root.join("drv");
     build_efi(root, "x86_64-unknown-uefi")?;
-    build_elf(root, root, "amd64", "doskrnl-ex", "krnl.ld", "--bins")?;
+    build_elf(root, root, "amd64", "doskrnl-ex", "krnl.ld", "--bins", &[])?;
     for p in ["sys-virtio-blk", "sys-fat", "sys-test", "sys-ps2kbd"] {
-        build_elf(root, &drv, "amd64", p, "sys.ld", "--lib")?;
+        build_elf(root, &drv, "amd64", p, "sys.ld", "--lib", &[])?;
     }
 
     let out = root.join("target/mtdos-amd64");
     fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    build_elf(root, root, "amd64", "dosdll-dll", "dll.ld", "--lib", &DOSDLL_ARGS)?;
+    let dll = out.join("dos.dll");
+    fs::copy(root.join("target/amd64-unknown-mtdos/debug/libdos.so"), &dll).map_err(|e| format!("{}: {e}", dll.display()))?;
+    // Exes link against dos.dll by its file name (-l:dos.dll).
+    let lib = format!("-L{}", out.display());
+    build_elf(root, root, "amd64", "usr-ldrtest", "exe.ld", "--bins", &[&lib])?;
     let dd = drv.join("target/amd64-unknown-mtdos/debug");
     // sys-test.sys and sys-ps2kbd.sys are for test-qemu's checks, not
     // boot-critical; sm.exe will load sys-ps2kbd.sys from \drv\.
@@ -190,6 +200,9 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
         (bnd_path, "/DOS/boot.bnd"),
         (readme, "/README.TXT"),
         (dd.join("libsys_ps2kbd.so"), "/DOS/Drivers/sys-ps2kbd.sys"),
+        (dll, "/DOS/Library/dos.dll"),
+        // Until sm.exe is written (roadmap Slice 6).
+        (root.join("target/amd64-unknown-mtdos/debug/ldrtest"), "/DOS/Programs/sm.exe"),
     ];
     for (src, dst) in copies {
         run(Command::new("mcopy").arg("-o").arg("-i").arg(&part).arg(src).arg(img(dst)))?;
@@ -202,6 +215,7 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
 }
 
 const MTDB_FLAG_BOOT_CRITICAL: u32 = 1;
+const DOSDLL_ARGS: [&str; 2] = ["-soname=dos.dll", "-eLdrInitializeThunk"];
 // Parents before children: mmd does not make them.
 const DIRS: [&str; 15] = [
     "/EFI",
@@ -226,9 +240,8 @@ const README: &str = "Welcome to MT-DOS.\n";
 // Typed into the PS/2 keyboard through QEMU's monitor.
 const KEYS: &str = "sendkey h\nsendkey i\nsendkey ret\n";
 
-// What the boot must print, in order. Phase 1 stops at the missing
-// dos.dll until it is written.
-const EXPECT: [&str; 33] = [
+// What the boot must print, in order. ldrtest stands in for sm.exe.
+const EXPECT: [&str; 35] = [
     "MT-DOS boot ok",
     "doskrnl ok",
     "hal: gdt idt ok",
@@ -261,7 +274,9 @@ const EXPECT: [&str; 33] = [
     "kbd: ready",
     "drv: ps2kbd ok",
     "sys-virtio-blk: blk0: ",
-    "boot: C:\\DOS\\Library\\dos.dll: error 2",
+    "ldrtest: ok",
+    "ldrtest: fini",
+    "boot: C:\\DOS\\Programs\\sm.exe exited 0",
 ];
 
 pub fn test_qemu(root: &Path) -> Result<(), String> {
@@ -336,13 +351,13 @@ pub fn test_qemu(root: &Path) -> Result<(), String> {
 /// Builds every image the aarch64 gate covers.
 pub fn check_aarch64(root: &Path) -> Result<(), String> {
     build_efi(root, "aarch64-unknown-uefi")?;
-    build_elf(root, root, "aarch64", "doskrnl-ex", "krnl.ld", "--bins")?;
-    build_elf(root, root, "aarch64", "dosdll-dll", "dll.ld", "--lib")?;
+    build_elf(root, root, "aarch64", "doskrnl-ex", "krnl.ld", "--bins", &[])?;
+    build_elf(root, root, "aarch64", "dosdll-dll", "dll.ld", "--lib", &DOSDLL_ARGS)?;
     for p in ["usr-sm", "usr-cmd"] {
-        build_elf(root, root, "aarch64", p, "exe.ld", "--bins")?;
+        build_elf(root, root, "aarch64", p, "exe.ld", "--bins", &[])?;
     }
     for p in ["sys-virtio-blk", "sys-fat", "sys-test"] {
-        build_elf(root, &root.join("drv"), "aarch64", p, "sys.ld", "--lib")?;
+        build_elf(root, &root.join("drv"), "aarch64", p, "sys.ld", "--lib", &[])?;
     }
     Ok(())
 }

@@ -116,6 +116,7 @@ const DAG: &[(&str, &[&str])] = &[
     ("sdk-udrv", &["sdk-std", "base-proto", "base-ring", "base-abi"]),
     ("usr-sm", &["sdk-std", "base-abi", "base-proto"]),
     ("usr-cmd", &["sdk-std", "base-abi", "base-proto"]),
+    ("usr-ldrtest", &["base-abi"]),
 ];
 
 const SYS_DEPS: &[&str] = &["sdk-kdrv", "base-kabi", "base-proto", "base-abi"];

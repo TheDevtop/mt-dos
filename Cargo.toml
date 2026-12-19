@@ -37,6 +37,7 @@ members = [
     "sdk/kdrv",
     "sdk/std",
     "usr/cmd",
+    "usr/ldrtest",
     "usr/sm",
     "xtask",
 ]

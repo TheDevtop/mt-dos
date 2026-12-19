@@ -4,8 +4,8 @@ ENTRY(_start)
 
 PHDRS
 {
+	rodata	PT_LOAD FILEHDR PHDRS FLAGS(4);
 	text	PT_LOAD FLAGS(5);
-	rodata	PT_LOAD FLAGS(4);
 	data	PT_LOAD FLAGS(6);
 	dynamic	PT_DYNAMIC FLAGS(6);
 	note	PT_NOTE FLAGS(4);
@@ -16,11 +16,9 @@ PHDRS
 
 SECTIONS
 {
+	/* The headers are mapped with rodata: dos.dll's loader finds the
+	   phdrs and PT_DYNAMIC of an image the kernel mapped at its vaddr 0. */
 	. = SIZEOF_HEADERS;
-	. = ALIGN(4096);
-	.text : { *(.text .text.*) } :text
-
-	. = ALIGN(4096);
 	.rodata : { *(.rodata .rodata.*) } :rodata
 	.mtnote : { KEEP(*(.mtnote)) } :rodata :note
 	.dynsym : { *(.dynsym) } :rodata
@@ -30,13 +28,18 @@ SECTIONS
 	.rela.dyn : { *(.rela.*) } :rodata
 
 	. = ALIGN(4096);
+	.text : { *(.text .text.*) } :text
+
+	. = ALIGN(4096);
 	.tdata : { *(.tdata .tdata.*) } :data :tls
 	.tbss : { *(.tbss .tbss.*) } :data :tls
 	.init_array : { KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*))) KEEP(*(.init_array)) } :data :relro
 	.fini_array : { KEEP(*(SORT_BY_INIT_PRIORITY(.fini_array.*))) KEEP(*(.fini_array)) } :data :relro
 	.data.rel.ro : { *(.data.rel.ro .data.rel.ro.*) } :data :relro
 	.dynamic : { *(.dynamic) } :data :relro :dynamic
-	.got : { *(.got .got.*) } :data :relro
+	/* Padded so PT_GNU_RELRO ends on a page: the loader protects whole
+	   pages only. */
+	.got : { *(.got .got.*) . = ALIGN(4096); } :data :relro
 	. = ALIGN(4096);
 	.data : { *(.data .data.*) } :data
 	.bss : { *(.bss .bss.*) *(COMMON) } :data

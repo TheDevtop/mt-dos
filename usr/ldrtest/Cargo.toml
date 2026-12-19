@@ -1,0 +1,13 @@
+[package]
+name = "usr-ldrtest"
+version = "0.1.0"
+edition.workspace = true
+
+[[bin]]
+name = "ldrtest"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+base-abi = { path = "../../base/abi" }

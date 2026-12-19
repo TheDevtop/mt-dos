@@ -417,7 +417,7 @@ DosStatus DosMapRing(uint64_t section_id, uint32_t flags,
 /* Time, Entropy & Dynamic Kernel Drivers (9C) */
 DosStatus DosQueryTime(uint64_t* out_mono_ns, uint64_t* out_unix_ns);
 DosStatus DosGetRandom(DosMutBuf out);
-DosStatus DosLoadDriver(DosFid sys_fid, DosBuf cfg, uint32_t* out_driver_id);
+DosStatus DosLoadDriver(DosFid sys_fid, DosBuf cfg, DosBuf ports, uint32_t* out_driver_id);
 DosStatus DosUnloadDriver(uint32_t driver_id, uint32_t flags);
 
 /* User-Mode Loader (Ldr*) & Minimal CRT Runtime (26B / 27A / 28A / 29A) */

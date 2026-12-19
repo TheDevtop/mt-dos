@@ -10,3 +10,7 @@ test = false
 bench = false
 
 [dependencies]
+base-abi = { path = "../../base/abi" }
+dosdll-ldr = { path = "../ldr" }
+dosdll-rt = { path = "../rt" }
+dosdll-sys = { path = "../sys" }

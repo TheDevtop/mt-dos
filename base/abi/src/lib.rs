@@ -73,6 +73,22 @@ pub struct DosStr {
     pub len: usize,
 }
 
+/// dos.h DosBuf: bytes the kernel or dos.dll only reads.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DosBuf {
+    pub ptr: usize,
+    pub len: usize,
+}
+
+/// dos.h DosMutBuf: bytes the kernel or dos.dll fills in.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DosMutBuf {
+    pub ptr: usize,
+    pub len: usize,
+}
+
 /// dos.h DosQid: 16 bytes in memory (13 packed on the wire).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

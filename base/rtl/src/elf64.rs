@@ -22,14 +22,27 @@ pub const PF_R: u32 = 4;
 
 pub const DT_NULL: u64 = 0;
 pub const DT_NEEDED: u64 = 1;
+pub const DT_PLTRELSZ: u64 = 2;
+pub const DT_HASH: u64 = 4;
+pub const DT_STRTAB: u64 = 5;
+pub const DT_SYMTAB: u64 = 6;
 pub const DT_RELA: u64 = 7;
 pub const DT_RELASZ: u64 = 8;
 pub const DT_RELAENT: u64 = 9;
+pub const DT_STRSZ: u64 = 10;
+pub const DT_SYMENT: u64 = 11;
+pub const DT_SONAME: u64 = 14;
 pub const DT_REL: u64 = 17;
+pub const DT_PLTREL: u64 = 20;
 pub const DT_TEXTREL: u64 = 22;
+pub const DT_JMPREL: u64 = 23;
 pub const DT_INIT_ARRAY: u64 = 25;
+pub const DT_FINI_ARRAY: u64 = 26;
+pub const DT_INIT_ARRAYSZ: u64 = 27;
+pub const DT_FINI_ARRAYSZ: u64 = 28;
 pub const DT_FLAGS: u64 = 30;
 pub const DT_RELR: u64 = 36;
+pub const DT_GNU_HASH: u64 = 0x6fff_fef5;
 pub const DF_TEXTREL: u64 = 4;
 
 const EHDR_LEN: usize = 64;

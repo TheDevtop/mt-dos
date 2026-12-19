@@ -54,8 +54,14 @@ pub fn user_range_ok(va: VirtAddr, len: usize) -> bool {
 /// Kernel thread stacks: KSTACK_SIZE bytes at the top of each KSTACK_SLOT,
 /// the rest of the slot an unmapped guard. The window sits at the top of
 /// MMIO_BASE's range, so MMIO is limited to physical addresses below 63 TiB.
+/// Debug builds get twice the stack, as the boot stack does: a syscall
+/// served by a driver that calls another driver nests several multi-KiB
+/// unoptimized message decodes on it.
 pub const KSTACK_BASE: usize = 0xFFFF_FF00_0000_0000;
-pub const KSTACK_SLOT: usize = 32 * 1024;
+pub const KSTACK_SLOT: usize = 2 * KSTACK_SIZE;
+#[cfg(debug_assertions)]
+pub const KSTACK_SIZE: usize = 32 * 1024;
+#[cfg(not(debug_assertions))]
 pub const KSTACK_SIZE: usize = 16 * 1024;
 pub const KSTACK_SLOTS: usize = (1 << 39) / KSTACK_SLOT;
 

@@ -104,18 +104,37 @@ dependencies = [
 [[package]]
 name = "dosdll-dll"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "dosdll-ldr",
+ "dosdll-rt",
+ "dosdll-sys",
+]
 
 [[package]]
 name = "dosdll-ldr"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-rtl",
+ "dosdll-rt",
+ "dosdll-sys",
+]
 
 [[package]]
 name = "dosdll-rt"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "dosdll-sys",
+]
 
 [[package]]
 name = "dosdll-sys"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+]
 
 [[package]]
 name = "doskrnl-drv"
@@ -452,6 +471,13 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 [[package]]
 name = "usr-cmd"
 version = "0.1.0"
+
+[[package]]
+name = "usr-ldrtest"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+]
 
 [[package]]
 name = "usr-sm"
