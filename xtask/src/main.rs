@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod audit;
+mod elf;
 mod font;
 mod image;
 
@@ -191,10 +192,7 @@ fn main() -> ExitCode {
         "test-qemu" => image::test_qemu(&root).err().into_iter().collect(),
         "run" => image::run_qemu(&root).err().into_iter().collect(),
         "check-aarch64" => image::check_aarch64(&root).err().into_iter().collect(),
-        "check-elf" => {
-            println!("{cmd}: nothing to check yet");
-            return ExitCode::SUCCESS;
-        }
+        "check-elf" => elf::check(&root),
         _ => {
             eprintln!("usage: cargo xtask check-deps|check-safety|check-elf|check-aarch64|build|run|test-qemu|font");
             return ExitCode::from(2);

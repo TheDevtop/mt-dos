@@ -173,7 +173,7 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
     let drv = root.join("drv");
     build_efi(root, "x86_64-unknown-uefi")?;
     build_elf(root, root, "amd64", "mtoskrnl-ex", "krnl.ld", "--bins", &[])?;
-    for p in ["sys-virtio-blk", "sys-fat", "sys-test", "sys-ps2kbd"] {
+    for p in SYS_DRIVERS {
         build_elf(root, &drv, "amd64", p, "sys.ld", "--lib", &[])?;
     }
 
@@ -227,8 +227,10 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
 }
 
 const MTDB_FLAG_BOOT_CRITICAL: u32 = 1;
+// The amd64 drivers built, by package.
+pub const SYS_DRIVERS: [&str; 4] = ["sys-virtio-blk", "sys-fat", "sys-test", "sys-ps2kbd"];
 // The exes in C:\MTOS\Programs\: (package, binary), installed as <binary>.exe.
-const PROGRAMS: [(&str, &str); 6] =
+pub const PROGRAMS: [(&str, &str); 6] =
     [("usr-sm", "sm"), ("usr-cmd", "cmd"), ("usr-a", "a"), ("usr-b", "b"), ("usr-ldrtest", "ldrtest"), ("usr-stdtest", "stdtest")];
 const MTDLL_ARGS: [&str; 2] = ["-soname=mtos.dll", "-eLdrInitializeThunk"];
 // Parents before children: mmd does not make them.
@@ -294,8 +296,13 @@ const EXPECT: [&str; 32] = [
 // Then sm.exe and cmd.exe: each line to wait for, and what to type at
 // COM1 once it comes. Nothing expected may be in what was typed, as
 // \dev\cons echoes it.
-const SESSION: [(&str, &str); 12] = [
+const SESSION: [(&str, &str); 17] = [
     ("sm: ps2kbd: loaded", "dir C:\\\n"),
+    ("<DIR> EFI", ""),
+    ("<DIR> MTOS", ""),
+    ("<DIR> Programs", ""),
+    ("<DIR> ProgramData", ""),
+    ("<DIR> Home", ""),
     ("README.TXT", "type C:\\README.TXT\n"),
     ("Welcome to MTOS.", "dir \\vol\\\n"),
     ("         0 C", "a.exe | b.exe\n"),

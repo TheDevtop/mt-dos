@@ -525,3 +525,7 @@ dependencies = [
 [[package]]
 name = "xtask"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-rtl",
+]

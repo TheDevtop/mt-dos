@@ -19,11 +19,11 @@
 ## Verification Gates (`xtask`)
 
 Keep these passing at every step:
-- [ ] `cargo xtask check-deps` — Zero external crates in `base/` and `mtoskrnl/` (except Option Y `smoltcp` + exact allowlist in `mtoskrnl/sv/net`), strict DAG edges (incl. `base/bootabi`, `base-ring` zero deps, `mtoskrnl-sv-net` → `mtoskrnl-ke-vm`, `drv/` excluded)
-- [ ] `cargo xtask check-safety` — `#![forbid(unsafe_code)]` on default crates; deny lints + `SAFETY.md` on authorized `unsafe` crates; explicit `unsafe` audit report for `smoltcp` + allowlisted transitives (**24A**)
-- [ ] `cargo xtask check-elf` — Valid `base_rtl::elf64` 10-point check, `-z separate-code`, $\text{W} \oplus \text{X}$, non-exec `PT_GNU_STACK`, `DT_RELA` only, `PT_NOTE` (`namesz = 5`, exact `MT_KIND_KRNL`/`EXE`/`DLL`/`SYS`), zero `DT_NEEDED`/`PT_TLS`/`DT_INIT_ARRAY`/undefs on `mtoskrnl.exe` & `sys-*.sys`, zero `DT_NEEDED`/`PT_TLS` on `mtos.dll`, and `sm.exe`/`cmd.exe` linking **only `mtos.dll`**
-- [ ] `cargo xtask check-aarch64` — Compile-checks `bootaa64.efi`, `mtoskrnl.exe` (`aarch64` QEMU `virt`), `mtos.dll`, `sys-virtio-blk.sys`, `sys-fat.sys`, `sm.exe`, `cmd.exe` (excludes `amd64`-only `sys-ps2kbd.sys`, **11A**, **22B**)
-- [ ] `cargo xtask test-qemu` — Automated `amd64` QEMU/OVMF boot over shared GPT FAT32 image (**23B**) and interactive `COM1` RX smoke tests (**22B**)
+- [x] `cargo xtask check-deps` — Zero external crates in `base/` and `mtoskrnl/` (except Option Y `smoltcp` + exact allowlist in `mtoskrnl/sv/net`), strict DAG edges (incl. `base/bootabi`, `base-ring` zero deps, `mtoskrnl-sv-net` → `mtoskrnl-ke-vm`, `drv/` excluded)
+- [x] `cargo xtask check-safety` — `#![forbid(unsafe_code)]` on default crates; deny lints + `SAFETY.md` on authorized `unsafe` crates; explicit `unsafe` audit report for `smoltcp` + allowlisted transitives (**24A**)
+- [x] `cargo xtask check-elf` — Valid `base_rtl::elf64` 10-point check, `-z separate-code`, $\text{W} \oplus \text{X}$, non-exec `PT_GNU_STACK`, `DT_RELA` only, `PT_NOTE` (`namesz = 5`, exact `MT_KIND_KRNL`/`EXE`/`DLL`/`SYS`), zero `DT_NEEDED`/`PT_TLS`/`DT_INIT_ARRAY`/undefs on `mtoskrnl.exe` & `sys-*.sys`, zero `DT_NEEDED`/`PT_TLS` on `mtos.dll`, and `sm.exe`/`cmd.exe` linking **only `mtos.dll`** (`xtask/src/elf.rs`: `base_rtl::elf64::parse` plus the per-kind rules on the amd64 images `build` leaves in `target/`; every exe must have exactly `DT_NEEDED` `mtos.dll`)
+- [x] `cargo xtask check-aarch64` — Compile-checks `bootaa64.efi`, `mtoskrnl.exe` (`aarch64` QEMU `virt`), `mtos.dll`, `sys-virtio-blk.sys`, `sys-fat.sys`, `sm.exe`, `cmd.exe` (excludes `amd64`-only `sys-ps2kbd.sys`, **11A**, **22B**)
+- [x] `cargo xtask test-qemu` — Automated `amd64` QEMU/OVMF boot over shared GPT FAT32 image (**23B**) and interactive `COM1` RX smoke tests (**22B**)
 
 ---
 
@@ -83,16 +83,16 @@ Complete slices strictly in order (**Slice 0 → Slice 6**):
 - [x] Test binaries `a.exe` / `b.exe` and single GPT FAT32 disk image (**23B**) in `xtask test-qemu` (types a session into `cmd.exe` over `COM1`; `ldrtest.exe`, which spawns `stdtest.exe`, now runs from it)
 
 ### Milestone 1 Acceptance Criteria (DoD)
-- [ ] `check-deps`, `check-safety`, `check-elf`, `check-aarch64`, and `test-qemu` exit `0`
-- [ ] QEMU/OVMF boots `bootx64.efi` → `mtoskrnl.exe` (`MT_KIND_KRNL`, single-core, SMP-ready `PerCpu` & global lock ranks per **5A**)
-- [ ] `\proc\`, `\env\`, `\srv\`, `\vol\`, `\pipe\`, and `\net\` (loopback/stub **24A**) respond to `Twalk`/`Topen`/`Tread`/`Tclunk`
-- [ ] `mtoskrnl-drv` loads `sys-virtio-blk.sys` + `sys-fat.sys` from `boot.bnd` and `mtoskrnl-ns` mounts `C:\` from the shared GPT FAT32 image (**23B**)
-- [ ] `C:\MTOS\Programs\sm.exe` and `C:\MTOS\Programs\cmd.exe` run linking **only `mtos.dll`** (**8A**)
-- [ ] Interactive typing works over both `COM1` serial RX (`test-qemu`) and QEMU GUI window (`sys-ps2kbd.sys`, **22B**)
-- [ ] `dir C:\` lists `README.TXT`, `EFI`, `MtOS`, `bin`, `cfg`, `drv`, `lib`, `sys`
-- [ ] `type C:\README.TXT` prints expected file contents and `cd` updates `cwd` via `MtSetCwd`/`MtGetCwd`
-- [ ] `dir \vol\` lists `C`
-- [ ] `a.exe | b.exe` completes cleanly over a full-duplex `MtPipe` with `MtWaitProcess` and EOF teardown
+- [x] `check-deps`, `check-safety`, `check-elf`, `check-aarch64`, and `test-qemu` exit `0`
+- [x] QEMU/OVMF boots `bootx64.efi` → `mtoskrnl.exe` (`MT_KIND_KRNL`, single-core, SMP-ready `PerCpu` & global lock ranks per **5A**)
+- [x] `\proc\`, `\env\`, `\srv\`, `\vol\`, `\pipe\`, and `\net\` (loopback/stub **24A**) respond to `Twalk`/`Topen`/`Tread`/`Tclunk`
+- [x] `mtoskrnl-drv` loads `sys-virtio-blk.sys` + `sys-fat.sys` from `boot.bnd` and `mtoskrnl-ns` mounts `C:\` from the shared GPT FAT32 image (**23B**)
+- [x] `C:\MTOS\Programs\sm.exe` and `C:\MTOS\Programs\cmd.exe` run linking **only `mtos.dll`** (**8A**)
+- [x] Interactive typing works over both `COM1` serial RX (`test-qemu`) and QEMU GUI window (`sys-ps2kbd.sys`, **22B**) (`cargo xtask run`; in M1 `\dev\cons` output, echo included, goes to `COM1` only, so the window shows no output until the M2 GOP framebuffer console)
+- [x] `dir C:\` lists `README.TXT`, `EFI`, `MTOS`, `Programs`, `ProgramData`, `Home` (`fsdir-design.md` §2)
+- [x] `type C:\README.TXT` prints expected file contents and `cd` updates `cwd` via `MtSetCwd`/`MtGetCwd`
+- [x] `dir \vol\` lists `C`
+- [x] `a.exe | b.exe` completes cleanly over a full-duplex `MtPipe` with `MtWaitProcess` and EOF teardown
 
 ---
 
