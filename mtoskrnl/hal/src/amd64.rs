@@ -8,8 +8,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use base_abi::{MTOS_ERR_INVALID_ARG, MTOS_ERR_UNSUPPORTED, MtStatus};
 use base_bootabi::BootInfo;
-use mtoskrnl_hal_core::{DmaConstraints, HalPlatform, PhysAddr, VirtAddr, set_platform};
+use mtoskrnl_hal_core::{DmaConstraints, EarlyConsole, HalPlatform, PhysAddr, VirtAddr, set_platform};
 use mtoskrnl_hal_cpu_amd64 as cpu;
+use mtoskrnl_hal_plat_vm::Console;
 
 pub use cpu::{CPU, HZ, USER_UNDEF, user_test};
 
@@ -22,6 +23,18 @@ pub const R_RELATIVE: u32 = 8;
 static ISA: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 // The first IOAPIC: address, then its GSI base from bit 32; 0 if none.
 static IOAPIC: AtomicU64 = AtomicU64::new(0);
+
+static mut UART: Option<Console> = None;
+
+/// The UART BootInfo names: COM1.
+///
+/// # Safety
+/// Once, from early; info must come from the bootloader.
+pub(crate) unsafe fn uart(info: &BootInfo) -> Option<&'static dyn EarlyConsole> {
+    // SAFETY: the only writer of UART, once, before anything reads it
+    // (caller).
+    unsafe { Some((*(&raw mut UART)).insert(Console::from_boot(info, crate::CPU_REF)?).get()) }
+}
 
 // A PC: coherent DMA anywhere, PCI through ports 0xCF8/0xCFC.
 struct Pc;

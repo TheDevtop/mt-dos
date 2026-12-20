@@ -1,7 +1,7 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Converts the 8x16 Windows .FON in boot/vid into the raw 256 x 16 byte
-//! glyph table that boot-vid embeds.
+//! glyph table that boot-vid and mtoskrnl-hal embed.
 
 use std::fs;
 use std::path::Path;
@@ -60,8 +60,10 @@ pub fn run(root: &Path) -> Result<(), String> {
         // Width 8 means one byte column of h rows.
         out.extend_from_slice(f.get(off..off + 16).ok_or("glyph out of range")?);
     }
-    let dst = root.join("boot/vid/src/font.bin");
-    fs::write(&dst, &out).map_err(|e| format!("{}: {e}", dst.display()))?;
-    println!("font: wrote {}", dst.display());
+    for d in ["boot/vid/src/font.bin", "mtoskrnl/hal/src/font.bin"] {
+        let dst = root.join(d);
+        fs::write(&dst, &out).map_err(|e| format!("{}: {e}", dst.display()))?;
+        println!("font: wrote {}", dst.display());
+    }
     Ok(())
 }

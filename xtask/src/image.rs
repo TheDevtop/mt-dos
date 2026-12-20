@@ -403,7 +403,7 @@ pub fn run_qemu(root: &Path) -> Result<(), String> {
 }
 
 // Builds the aarch64 image and returns QEMU virt/AAVMF set to boot it,
-// the PL011 on stdio.
+// the PL011 on stdio and a ramfb for GOP.
 fn qemu_aarch64(root: &Path) -> Result<Command, String> {
     let disk = build_aarch64(root)?;
     let code = env::var("AAVMF_CODE").unwrap_or("/usr/share/AAVMF/AAVMF_CODE.fd".into());
@@ -414,7 +414,7 @@ fn qemu_aarch64(root: &Path) -> Result<Command, String> {
     // virtualization it runs at EL2, as the Pi's firmware does.
     let mut c = Command::new("qemu-system-aarch64");
     c.args(["-machine", "virt,acpi=off,virtualization=on", "-cpu", "cortex-a72", "-m", "256M", "-smp", "1"])
-        .args(["-nodefaults", "-serial", "stdio", "-no-reboot"])
+        .args(["-nodefaults", "-device", "ramfb", "-serial", "stdio", "-no-reboot"])
         .arg("-drive")
         .arg(format!("if=pflash,format=raw,readonly=on,file={code}"))
         .arg("-drive")

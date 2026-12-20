@@ -7,10 +7,11 @@ use core::fmt::Write;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use base_abi::{MTOS_ERR_NOT_FOUND, MTOS_ERR_UNSUPPORTED, MtStatus};
-use base_bootabi::BootInfo;
-use mtoskrnl_hal_core::{DmaConstraints, HalPlatform, PhysAddr, VirtAddr, set_platform};
+use base_bootabi::{BootInfo, EarlyUartKind, MMIO_BASE};
+use mtoskrnl_hal_core::{DmaConstraints, EarlyConsole, HalPlatform, PhysAddr, VirtAddr, set_platform};
 use mtoskrnl_hal_cpu_aarch64::{self as cpu, Psci, paging};
-use mtoskrnl_hal_plat_rpi::{self as rpi, Rpi};
+use mtoskrnl_hal_plat_rpi::{self as rpi, MiniUart, Rpi};
+use mtoskrnl_hal_plat_vm::Console;
 
 pub use cpu::{CPU, HZ, USER_UNDEF, user_test};
 
@@ -27,6 +28,26 @@ static PSCI: AtomicU8 = AtomicU8::new(0);
 static mut RPI_CFG: Option<rpi::Config> = None;
 static mut RPI: Option<Rpi> = None;
 static mut PLATFORM: Option<&'static dyn HalPlatform> = None;
+
+static mut UART: Option<Console> = None;
+static mut MINI_UART: Option<MiniUart> = None;
+
+/// The UART BootInfo names: a PL011, or a Pi's Mini UART.
+///
+/// # Safety
+/// Once, from early; info must come from the bootloader, so the UART it
+/// names is mapped at MMIO_BASE + phys.
+pub(crate) unsafe fn uart(info: &BootInfo) -> Option<&'static dyn EarlyConsole> {
+    if info.early_uart_kind == EarlyUartKind::MiniUart as u32 {
+        let va = usize::try_from(MMIO_BASE.checked_add(info.early_uart_phys)?).ok()?;
+        // SAFETY: the bootloader mapped it there, and this is the only
+        // writer of MINI_UART, once, before anything reads it (caller).
+        return unsafe { Some((*(&raw mut MINI_UART)).insert(MiniUart::new(va))) };
+    }
+    // SAFETY: the only writer of UART, once, before anything reads it
+    // (caller).
+    unsafe { Some((*(&raw mut UART)).insert(Console::from_boot(info, crate::CPU_REF)?).get()) }
+}
 
 fn psci() -> Option<Psci> {
     match PSCI.load(Ordering::Relaxed) {

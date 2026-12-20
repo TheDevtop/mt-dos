@@ -1,7 +1,8 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Raspberry Pi 4 / 400 (BCM2711): the VideoCore mailbox, the PCIe root
-//! complex as the UEFI firmware left it, DMA limits and PSCI. The GIC-400
+//! complex as the UEFI firmware left it, DMA limits, PSCI and the Mini
+//! UART console. The GIC-400
 //! and the generic timer are mtoskrnl-hal-cpu-aarch64's.
 
 #![no_std]
@@ -15,7 +16,7 @@ use mtoskrnl_hal_fw_dt::{self as dt, Fdt};
 mod rpi;
 
 #[cfg(target_arch = "aarch64")]
-pub use rpi::Rpi;
+pub use rpi::{MiniUart, Rpi};
 
 /// What the platform needs from the device tree, read before boot memory
 /// is reclaimed. Addresses are CPU physical.

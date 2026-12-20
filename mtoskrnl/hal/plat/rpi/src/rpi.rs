@@ -1,7 +1,7 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use base_abi::{MTOS_ERR_INVALID_ARG, MTOS_ERR_IO, MTOS_ERR_NO_MEM, MTOS_ERR_TIMEOUT, MtStatus};
-use mtoskrnl_hal_core::{DmaConstraints, HalPlatform, Irql, PhysAddr, SpinLock, VirtAddr, cpu};
+use mtoskrnl_hal_core::{DmaConstraints, EarlyConsole, HalPlatform, Irql, PhysAddr, SpinLock, VirtAddr, cpu};
 use mtoskrnl_hal_cpu_aarch64::Psci;
 
 use crate::Config;
@@ -210,5 +210,52 @@ impl HalPlatform for Rpi {
         loop {
             cpu().halt();
         }
+    }
+}
+
+/// The auxiliary Mini UART, as the firmware left it: its baud rate follows
+/// the VideoCore's clock, so it is never reprogrammed.
+pub struct MiniUart {
+    base: usize,
+}
+
+// From the register block's start, AUX_MU_IO_REG.
+const MU_IO: usize = 0x00;
+const MU_LSR: usize = 0x14;
+const LSR_DATA_READY: u32 = 1 << 0;
+const LSR_TX_EMPTY: u32 = 1 << 5;
+
+impl MiniUart {
+    /// # Safety
+    /// base must be the virtual address of a mapped Mini UART register
+    /// block (AUX_MU_IO_REG first) used by nothing else.
+    pub const unsafe fn new(base: usize) -> MiniUart {
+        MiniUart { base }
+    }
+
+    fn rd(&self, reg: usize) -> u32 {
+        // SAFETY: base maps a Mini UART (constructor contract).
+        unsafe { ((self.base + reg) as *const u32).read_volatile() }
+    }
+
+    fn wr(&self, reg: usize, v: u32) {
+        // SAFETY: as rd.
+        unsafe { ((self.base + reg) as *mut u32).write_volatile(v) }
+    }
+}
+
+impl EarlyConsole for MiniUart {
+    fn write_byte(&self, b: u8) {
+        while self.rd(MU_LSR) & LSR_TX_EMPTY == 0 {
+            core::hint::spin_loop();
+        }
+        self.wr(MU_IO, b as u32);
+    }
+
+    fn try_read_byte(&self) -> Option<u8> {
+        if self.rd(MU_LSR) & LSR_DATA_READY == 0 {
+            return None;
+        }
+        Some(self.rd(MU_IO) as u8)
     }
 }

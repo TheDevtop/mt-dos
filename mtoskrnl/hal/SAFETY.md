@@ -2,19 +2,25 @@
 
 ## Why `unsafe`
 
-It forwards the CPU crates' `unsafe` bring-up functions and keeps the
-boot console in a `static mut`.
+It forwards the CPU crates' `unsafe` bring-up functions, keeps the boot
+console in `static mut`s and draws on the GOP framebuffer.
 
 ## Where
 
 - `src/lib.rs`: `CONSOLE`, written once by `early`.
-- `src/amd64.rs`, `src/aarch64.rs`: firmware tables through the HHDM, and
-  forwarding to the CPU crate's `init`, interrupt controller and timer.
+- `src/fb.rs`: pixel writes to the framebuffer.
+- `src/amd64.rs`, `src/aarch64.rs`: the console UART's statics, written
+  once from `early`; firmware tables through the HHDM, and forwarding to
+  the CPU crate's `init`, interrupt controller and timer.
 
 ## Invariants
 
 - **Console:** `early` is the kernel's first call and the only writer of
-  `CONSOLE`; every reader comes after it.
+  `CONSOLE` and of the UART statics; every reader comes after it.
+- **Framebuffer:** drawn at `MMIO_BASE + phys_base`, where the bootloader
+  mapped it, by the console alone, under its rank-255 lock. Every pixel
+  offset is checked against `BootFramebuffer::size`, after `Screen::new`
+  has checked the geometry fits in it; nothing reads framebuffer memory.
 - **Bring-up order:** `early`, `init` (interrupts off, boot stack), then
   `init_interrupts`, `init_timer`, `enable_interrupts`, each once, as their
   `# Safety` sections say.

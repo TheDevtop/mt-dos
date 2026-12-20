@@ -2,8 +2,9 @@
 
 ## Why `unsafe`
 
-The VideoCore mailbox and the PCIe root complex are MMIO, and the
-mailbox's property buffer is DMA memory the VideoCore reads and writes.
+The VideoCore mailbox, the PCIe root complex and the Mini UART are MMIO,
+and the mailbox's property buffer is DMA memory the VideoCore reads and
+writes.
 
 ## Where
 
@@ -23,4 +24,6 @@ device tree (`probe`) is safe code.
   under the rank-85 lock. Only the root port's function 0 and the single
   device on its secondary bus are reached, and the latter only with the
   link up, so no access targets a function that cannot answer.
+- **Mini UART:** built only from the address the bootloader mapped in
+  its MMIO window and named in `BootInfo`; the console owns it alone.
 - **Power:** PSCI is only called through `mtoskrnl-hal-cpu-aarch64`.

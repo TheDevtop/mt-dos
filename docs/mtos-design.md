@@ -185,7 +185,7 @@ mtoskrnl/                        # Kernel workspace -> outputs mtoskrnl.exe
       dt/     (mtoskrnl-hal-fw-dt)      # Consumes base_rtl::fdt (31A)
     plat/
       pc/     (mtoskrnl-hal-plat-pc)
-      vm/     (mtoskrnl-hal-plat-vm)      # COM1 TX/RX early console (22B)
+      vm/     (mtoskrnl-hal-plat-vm)      # 16550/PL011 TX/RX early console (22B)
       rpi/    (mtoskrnl-hal-plat-rpi)
 
 base/                           # Shared #![no_std] Layer 0 crates (zero external deps)

@@ -177,7 +177,7 @@ A single GPT FAT32 partition serves as both the UEFI ESP and `C:\` in M1/M2 (giv
 
 * **Pixel Formats:** Supports `Rgbx8888`, `Bgrx8888`, and 32-bpp `Bitmask` (recording `red_mask`, `green_mask`, `blue_mask`, `reserved_mask` into `BootFramebuffer`). Rejects non-32-bpp modes and `PixelBltOnly` gracefully, falling back to serial.
 * **Checked Blitting:** Computes every byte offset via `(y * stride_pixels + x) * 4` using checked arithmetic against `fb_size`.
-* **Embedded Font & Scrolling:** Compact 8$\times$16 bitmap font compiled into `.rodata` (no heap): CP437 glyphs from VileR's "Bm437 IBM PGC" (CC BY-SA 4.0, see `boot/vid/FONT-LICENSE`), converted by `cargo xtask font`. Uses **clear-and-wrap** or a **RAM shadow text buffer** for scrolling—never reads back from WC/UC MMIO framebuffer memory during row-copy scrolling.
+* **Embedded Font & Scrolling:** Compact 8$\times$16 bitmap font compiled into `.rodata` (no heap): CP437 glyphs from VileR's "Bm437 IBM PGC" (CC BY-SA 4.0, see `boot/vid/FONT-LICENSE`), converted by `cargo xtask font`. Uses **clear-and-wrap** or a **RAM shadow text buffer** for scrolling—never reads back from WC/UC MMIO framebuffer memory during row-copy scrolling. `boot-vid` clears and wraps; the kernel's console (`mtoskrnl-hal`, `src/fb.rs`) is a separate copy that scrolls from a shadow text buffer, its `font.bin` also written by `cargo xtask font`.
 * **Dual Output & Fatal Screen:** Mirrors diagnostics simultaneously to serial/UART and GOP; renders a high-contrast banner showing error step and hex status code on failure.
 
 ---
