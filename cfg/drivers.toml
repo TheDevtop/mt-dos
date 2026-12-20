@@ -1,0 +1,24 @@
+# The drivers sm.exe reads from \cfg\drivers.toml (mtos-design.md §11.1).
+# boot = true ones come from boot.bnd and are skipped; so is any whose
+# arch is not the running one. ports are the I/O ports a driver may use.
+
+[driver.virtio_blk]
+path = "\\drv\\sys-virtio-blk.sys"
+ring = "kernel"
+match = { pci_class = "01:00:00" }
+srv = "blk0"
+boot = true
+
+[driver.fat_boot]
+path = "\\drv\\sys-fat.sys"
+ring = "kernel"
+srv = "fat0"
+boot = true
+
+[driver.ps2kbd]
+path = "\\drv\\sys-ps2kbd.sys"
+ring = "kernel"
+arch = "amd64"
+srv = "kbd0"
+ports = [0x60, 0x64]
+boot = false

@@ -90,10 +90,7 @@ impl Fid {
 
     /// Up to buf.len() bytes at offset; 0 at the end.
     pub fn read(&self, offset: u64, buf: &mut [u8]) -> Result<usize, MtStatus> {
-        let mut n = 0;
-        // SAFETY: buf and n are live for the call.
-        ok(unsafe { ffi::MtRead(self.fid, offset, buf_mut(buf), &mut n) })?;
-        Ok(n)
+        read(self.fid, offset, buf)
     }
 
     pub fn write(&self, offset: u64, data: &[u8]) -> Result<usize, MtStatus> {
@@ -156,8 +153,17 @@ impl Fid {
     }
 }
 
-/// Writes all of data to fid from offset.
-pub(crate) fn write_all(fid: u32, mut offset: u64, mut data: &[u8]) -> Result<(), MtStatus> {
+/// Up to buf.len() bytes of a raw fid, such as stdin(), at offset; 0 at
+/// the end.
+pub fn read(fid: u32, offset: u64, buf: &mut [u8]) -> Result<usize, MtStatus> {
+    let mut n = 0;
+    // SAFETY: buf and n are live for the call.
+    ok(unsafe { ffi::MtRead(fid, offset, buf_mut(buf), &mut n) })?;
+    Ok(n)
+}
+
+/// Writes all of data to a raw fid, such as stdout(), from offset.
+pub fn write_all(fid: u32, mut offset: u64, mut data: &[u8]) -> Result<(), MtStatus> {
     while !data.is_empty() {
         let mut n = 0;
         // SAFETY: data and n are live for the call.

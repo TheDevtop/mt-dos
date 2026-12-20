@@ -26,7 +26,7 @@ use core::fmt::{self, Write};
 use base_abi::{MTOS_API_VERSION, MTOS_ERR_IO, MtStartupInfo, MtStatus, MtStr, MT_KIND_EXE};
 
 pub use base_abi;
-pub use fid::{Fid, OAPPEND, ORDWR, OREAD, OTRUNC, OWRITE, QID_DIR, QID_FILE, bind, cwd, mount, open, pipe, post_srv, set_cwd, walk};
+pub use fid::{Fid, OAPPEND, ORDWR, OREAD, OTRUNC, OWRITE, QID_DIR, QID_FILE, bind, cwd, mount, open, pipe, post_srv, read, set_cwd, walk, write_all};
 pub use process::{Process, load_driver, unload_driver};
 
 fn info() -> &'static MtStartupInfo {

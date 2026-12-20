@@ -78,9 +78,9 @@ Complete slices strictly in order (**Slice 0 → Slice 6**):
 - [x] `sdk/std` (`#![no_std]` safe wrapper over `mtos.dll`, RAII `MtFid`/`MtHandle`, `GlobalAlloc` over `(ptr, size, align)`; `exe!` gives `#![forbid(unsafe_code)]` programs their note, `_start`, heap and panic handler; wraps what `sm`/`cmd` need: fids, pipes, cwd, bind/mount/post, processes, drivers, time, random, `print!`; `usr/stdtest`, spawned by `ldrtest`, runs it in `test-qemu`)
 
 ### Slice 6 — `sm.exe`, `cmd.exe`, Interactive Input & Sign-Off
-- [ ] `C:\MTOS\Programs\sm.exe` (`#![no_std]` + `sdk-std`, safe TOML parser for `\cfg\drivers.toml` & line parser for `\cfg\mounts` per **3A**, skips `boot = true` & mismatched `arch` **33A**, loads `sys-ps2kbd.sys` gracefully on `amd64` **22B**, launches `C:\MTOS\Programs\cmd.exe` and waits via `MtWaitProcess`)
-- [ ] `C:\MTOS\Programs\cmd.exe` (`dir`, `type`, `cd` via `MtSetCwd`/`MtGetCwd`, `echo`, `exit`, `a.exe | b.exe` via `MtPipe` + `MtCreateProcess` + `MtWaitProcess`)
-- [ ] Test binaries `a.exe` / `b.exe` and single GPT FAT32 disk image (**23B**) in `xtask test-qemu`
+- [x] `C:\MTOS\Programs\sm.exe` (`#![no_std]` + `sdk-std`, safe TOML parser for `\cfg\drivers.toml` & line parser for `\cfg\mounts` per **3A**, skips `boot = true` & mismatched `arch` **33A**, loads `sys-ps2kbd.sys` gracefully on `amd64` **22B**, launches `C:\MTOS\Programs\cmd.exe` and waits via `MtWaitProcess`; brings `sdk/toml` (one-line TOML subset, flat tables), binds `\cfg\`, `\drv\`, `\bin\` per `fsdir-design.md` §4.1, defaults in `cfg/`)
+- [x] `C:\MTOS\Programs\cmd.exe` (`dir`, `type`, `cd` via `MtSetCwd`/`MtGetCwd`, `echo`, `exit`, `a.exe | b.exe` via `MtPipe` + `MtCreateProcess` + `MtWaitProcess`; bare names from `\bin\` only, `fsdir-design.md` §4.3; any number of stages, children `MTOS_NS_COPY`; `sdk-std` gains raw-fid `read`/`write_all`)
+- [x] Test binaries `a.exe` / `b.exe` and single GPT FAT32 disk image (**23B**) in `xtask test-qemu` (types a session into `cmd.exe` over `COM1`; `ldrtest.exe`, which spawns `stdtest.exe`, now runs from it)
 
 ### Milestone 1 Acceptance Criteria (DoD)
 - [ ] `check-deps`, `check-safety`, `check-elf`, `check-aarch64`, and `test-qemu` exit `0`

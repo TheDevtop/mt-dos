@@ -10,3 +10,6 @@ test = false
 bench = false
 
 [dependencies]
+base-abi = { path = "../../base/abi" }
+sdk-std = { path = "../../sdk/std" }
+sdk-toml = { path = "../../sdk/toml" }

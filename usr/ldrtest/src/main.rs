@@ -1,8 +1,8 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Stands in for C:\MTOS\Programs\sm.exe until there is one: runs mtos.dll's
-//! loader, heap, static TLS and threads, and says on stdout how it went
-//! for xtask test-qemu.
+//! Runs mtos.dll's loader, heap, static TLS and threads, and says on
+//! stdout how it went; xtask test-qemu types ldrtest.exe into cmd.exe,
+//! in C:\.
 
 #![no_std]
 #![no_main]

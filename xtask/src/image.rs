@@ -153,6 +153,17 @@ fn disk(part: &[u8]) -> Vec<u8> {
     d
 }
 
+/// Builds mtos.dll for arch into target/mtos-<arch>/, which it returns:
+/// exes link against it there by its file name (-l:mtos.dll).
+fn mtdll(root: &Path, arch: &str) -> Result<PathBuf, String> {
+    let out = root.join(format!("target/mtos-{arch}"));
+    fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    build_elf(root, root, arch, "mtdll-dll", "dll.ld", "--lib", &MTDLL_ARGS)?;
+    let dll = out.join("mtos.dll");
+    fs::copy(root.join(format!("target/{arch}-unknown-mtos/debug/libmtos.so")), &dll).map_err(|e| format!("{}: {e}", dll.display()))?;
+    Ok(out)
+}
+
 fn read(p: &Path) -> Result<Vec<u8>, String> {
     fs::read(p).map_err(|e| format!("{}: {e}", p.display()))
 }
@@ -166,19 +177,15 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
         build_elf(root, &drv, "amd64", p, "sys.ld", "--lib", &[])?;
     }
 
-    let out = root.join("target/mtos-amd64");
-    fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-    build_elf(root, root, "amd64", "mtdll-dll", "dll.ld", "--lib", &MTDLL_ARGS)?;
+    let out = mtdll(root, "amd64")?;
     let dll = out.join("mtos.dll");
-    fs::copy(root.join("target/amd64-unknown-mtos/debug/libmtos.so"), &dll).map_err(|e| format!("{}: {e}", dll.display()))?;
-    // Exes link against mtos.dll by its file name (-l:mtos.dll).
     let lib = format!("-L{}", out.display());
-    for p in ["usr-ldrtest", "usr-stdtest"] {
+    for (p, _) in PROGRAMS {
         build_elf(root, root, "amd64", p, "exe.ld", "--bins", &[&lib])?;
     }
     let dd = drv.join("target/amd64-unknown-mtos/debug");
     // sys-test.sys and sys-ps2kbd.sys are for test-qemu's checks, not
-    // boot-critical; sm.exe will load sys-ps2kbd.sys from \drv\.
+    // boot-critical; sm.exe loads sys-ps2kbd.sys from \drv\.
     let bnd = pack(&[
         ("sys-virtio-blk.sys", read(&dd.join("libsys_virtio_blk.so"))?, MTDB_FLAG_BOOT_CRITICAL),
         ("sys-fat.sys", read(&dd.join("libsys_fat.so"))?, MTDB_FLAG_BOOT_CRITICAL),
@@ -196,19 +203,21 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
     run(Command::new("mkfs.fat").args(["-F", "32", "-s", "1", "-n", "MTOS", "-C"]).arg(&part).arg(&kib).stdout(Stdio::null()))?;
     let img = |s: &str| format!("::{s}");
     run(Command::new("mmd").arg("-i").arg(&part).args(DIRS.map(img)))?;
-    let copies = [
-        (root.join("target/x86_64-unknown-uefi/debug/boot-efi.efi"), "/EFI/BOOT/BOOTX64.EFI"),
-        (root.join("target/amd64-unknown-mtos/debug/mtoskrnl"), "/MTOS/mtoskrnl.exe"),
-        (bnd_path, "/MTOS/boot.bnd"),
-        (readme, "/README.TXT"),
-        (dd.join("libsys_ps2kbd.so"), "/MTOS/Drivers/sys-ps2kbd.sys"),
-        (dll, "/MTOS/Library/mtos.dll"),
-        // Until sm.exe is written (roadmap Slice 6).
-        (root.join("target/amd64-unknown-mtos/debug/ldrtest"), "/MTOS/Programs/sm.exe"),
-        (root.join("target/amd64-unknown-mtos/debug/stdtest"), "/MTOS/Programs/stdtest.exe"),
+    let mut copies = vec![
+        (root.join("target/x86_64-unknown-uefi/debug/boot-efi.efi"), "/EFI/BOOT/BOOTX64.EFI".into()),
+        (root.join("target/amd64-unknown-mtos/debug/mtoskrnl"), "/MTOS/mtoskrnl.exe".into()),
+        (bnd_path, "/MTOS/boot.bnd".into()),
+        (readme, "/README.TXT".into()),
+        (dd.join("libsys_ps2kbd.so"), "/MTOS/Drivers/sys-ps2kbd.sys".into()),
+        (dll, "/MTOS/Library/mtos.dll".into()),
+        (root.join("cfg/drivers.toml"), "/MTOS/Config/drivers.toml".into()),
+        (root.join("cfg/mounts"), "/MTOS/Config/mounts".into()),
     ];
+    for (_, bin) in PROGRAMS {
+        copies.push((root.join("target/amd64-unknown-mtos/debug").join(bin), format!("/MTOS/Programs/{bin}.exe")));
+    }
     for (src, dst) in copies {
-        run(Command::new("mcopy").arg("-o").arg("-i").arg(&part).arg(src).arg(img(dst)))?;
+        run(Command::new("mcopy").arg("-o").arg("-i").arg(&part).arg(src).arg(img(&dst)))?;
     }
 
     let disk_path = out.join("disk.img");
@@ -218,6 +227,9 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
 }
 
 const MTDB_FLAG_BOOT_CRITICAL: u32 = 1;
+// The exes in C:\MTOS\Programs\: (package, binary), installed as <binary>.exe.
+const PROGRAMS: [(&str, &str); 6] =
+    [("usr-sm", "sm"), ("usr-cmd", "cmd"), ("usr-a", "a"), ("usr-b", "b"), ("usr-ldrtest", "ldrtest"), ("usr-stdtest", "stdtest")];
 const MTDLL_ARGS: [&str; 2] = ["-soname=mtos.dll", "-eLdrInitializeThunk"];
 // Parents before children: mmd does not make them.
 const DIRS: [&str; 15] = [
@@ -243,8 +255,8 @@ const README: &str = "Welcome to MTOS.\n";
 // Typed into the PS/2 keyboard through QEMU's monitor.
 const KEYS: &str = "sendkey h\nsendkey i\nsendkey ret\n";
 
-// What the boot must print, in order. ldrtest stands in for sm.exe.
-const EXPECT: [&str; 36] = [
+// What the boot must print, in order, up to sm.exe.
+const EXPECT: [&str; 32] = [
     "MTOS boot ok",
     "mtoskrnl ok",
     "hal: gdt idt ok",
@@ -277,38 +289,65 @@ const EXPECT: [&str; 36] = [
     "kbd: ready",
     "drv: ps2kbd ok",
     "sys-virtio-blk: blk0: ",
-    "stdtest: ok",
-    "ldrtest: ok",
-    "ldrtest: fini",
-    "boot: C:\\MTOS\\Programs\\sm.exe exited 0",
 ];
 
-pub fn test_qemu(root: &Path) -> Result<(), String> {
+// Then sm.exe and cmd.exe: each line to wait for, and what to type at
+// COM1 once it comes. Nothing expected may be in what was typed, as
+// \dev\cons echoes it.
+const SESSION: [(&str, &str); 12] = [
+    ("sm: ps2kbd: loaded", "dir C:\\\n"),
+    ("README.TXT", "type C:\\README.TXT\n"),
+    ("Welcome to MTOS.", "dir \\vol\\\n"),
+    ("         0 C", "a.exe | b.exe\n"),
+    ("HELLO, PIPE", ""),
+    ("SECOND LINE", ""),
+    ("b.exe: 24 bytes", "ldrtest.exe\n"),
+    ("stdtest: ok", ""),
+    ("ldrtest: ok", ""),
+    ("ldrtest: fini", "cd MTOS\ncd\n"),
+    ("C:\\MTOS", "exit\n"),
+    ("boot: C:\\MTOS\\Programs\\sm.exe exited 0", ""),
+];
+
+// Builds the image and returns QEMU/OVMF set to boot it, COM1 on stdio.
+fn qemu(root: &Path) -> Result<Command, String> {
     let disk = build(root)?;
     let code = env::var("OVMF_CODE").unwrap_or("/usr/share/edk2/ovmf/OVMF_CODE.fd".into());
     let vars_src = env::var("OVMF_VARS").unwrap_or("/usr/share/edk2/ovmf/OVMF_VARS.fd".into());
     let vars = root.join("target/mtos-amd64/vars.fd");
     fs::copy(&vars_src, &vars).map_err(|e| format!("{vars_src}: {e}"))?;
-    let monitor = root.join("target/mtos-amd64/monitor.sock");
-    let _ = fs::remove_file(&monitor);
-
-    let mut child = Command::new("qemu-system-x86_64")
-        .args(["-machine", "q35", "-cpu", "max", "-m", "256M", "-smp", "1"])
-        .args(["-nodefaults", "-display", "none", "-device", "VGA", "-serial", "stdio", "-no-reboot"])
+    let mut c = Command::new("qemu-system-x86_64");
+    c.args(["-machine", "q35", "-cpu", "max", "-m", "256M", "-smp", "1"])
+        .args(["-nodefaults", "-device", "VGA", "-serial", "stdio", "-no-reboot"])
         .arg("-drive")
         .arg(format!("if=pflash,format=raw,readonly=on,file={code}"))
         .arg("-drive")
         .arg(format!("if=pflash,format=raw,file={}", vars.display()))
         .arg("-drive")
         .arg(format!("if=none,id=disk,format=raw,file={}", disk.display()))
-        .args(["-device", "virtio-blk-pci,drive=disk"])
+        .args(["-device", "virtio-blk-pci,drive=disk"]);
+    Ok(c)
+}
+
+/// Boots the image to play with: type at COM1 in this terminal or at the
+/// PS/2 keyboard in QEMU's window.
+pub fn run_qemu(root: &Path) -> Result<(), String> {
+    run(&mut qemu(root)?)
+}
+
+pub fn test_qemu(root: &Path) -> Result<(), String> {
+    let monitor = root.join("target/mtos-amd64/monitor.sock");
+    let _ = fs::remove_file(&monitor);
+    let mut child = qemu(root)?
+        .args(["-display", "none"])
         .arg("-monitor")
         .arg(format!("unix:{},server=on,wait=off", monitor.display()))
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| format!("qemu-system-x86_64: {e}"))?;
 
+    let mut serial = child.stdin.take().ok_or("no qemu stdin")?;
     let (tx, rx) = mpsc::channel();
     let stdout = child.stdout.take().ok_or("no qemu stdout")?;
     thread::spawn(move || {
@@ -320,12 +359,13 @@ pub fn test_qemu(root: &Path) -> Result<(), String> {
     });
 
     let deadline = Instant::now() + Duration::from_secs(60);
+    let steps: Vec<(&str, &str)> = EXPECT.iter().map(|e| (*e, "")).chain(SESSION).collect();
     let mut next = 0;
     let mut err = None;
-    while next < EXPECT.len() {
+    while next < steps.len() {
         let left = deadline.saturating_duration_since(Instant::now());
         let Ok(line) = rx.recv_timeout(left) else {
-            err = Some(format!("timed out waiting for {:?}", EXPECT[next]));
+            err = Some(format!("timed out waiting for {:?}", steps[next].0));
             break;
         };
         println!("| {line}");
@@ -333,7 +373,11 @@ pub fn test_qemu(root: &Path) -> Result<(), String> {
             err = Some(format!("boot failed: {line}"));
             break;
         }
-        if line.contains(EXPECT[next]) {
+        if line.contains(steps[next].0) {
+            if let Err(e) = serial.write_all(steps[next].1.as_bytes()) {
+                err = Some(format!("qemu stdin: {e}"));
+                break;
+            }
             next += 1;
         }
         // The keyboard check waits for these keys.
@@ -356,9 +400,9 @@ pub fn test_qemu(root: &Path) -> Result<(), String> {
 pub fn check_aarch64(root: &Path) -> Result<(), String> {
     build_efi(root, "aarch64-unknown-uefi")?;
     build_elf(root, root, "aarch64", "mtoskrnl-ex", "krnl.ld", "--bins", &[])?;
-    build_elf(root, root, "aarch64", "mtdll-dll", "dll.ld", "--lib", &MTDLL_ARGS)?;
+    let lib = format!("-L{}", mtdll(root, "aarch64")?.display());
     for p in ["usr-sm", "usr-cmd"] {
-        build_elf(root, root, "aarch64", p, "exe.ld", "--bins", &[])?;
+        build_elf(root, root, "aarch64", p, "exe.ld", "--bins", &[&lib])?;
     }
     for p in ["sys-virtio-blk", "sys-fat", "sys-test"] {
         build_elf(root, &root.join("drv"), "aarch64", p, "sys.ld", "--lib", &[])?;

@@ -114,8 +114,11 @@ const DAG: &[(&str, &[&str])] = &[
     ("sdk-std", &["base-abi"]),
     ("sdk-kdrv", &["base-kabi", "base-proto", "base-abi"]),
     ("sdk-udrv", &["sdk-std", "base-proto", "base-ring", "base-abi"]),
-    ("usr-sm", &["sdk-std", "base-abi", "base-proto"]),
+    ("sdk-toml", &[]),
+    ("usr-sm", &["sdk-std", "sdk-toml", "base-abi", "base-proto"]),
     ("usr-cmd", &["sdk-std", "base-abi", "base-proto"]),
+    ("usr-a", &["sdk-std", "base-abi"]),
+    ("usr-b", &["sdk-std", "base-abi"]),
     ("usr-ldrtest", &["base-abi"]),
     ("usr-stdtest", &["sdk-std", "base-abi"]),
 ];
@@ -138,8 +141,11 @@ const FORBID: &[&str] = &[
     "mtoskrnl-sv-dev",
     "mtoskrnl-sv-pipe",
     "mtoskrnl-sv-net",
+    "sdk-toml",
     "usr-sm",
     "usr-cmd",
+    "usr-a",
+    "usr-b",
     "usr-stdtest",
 ];
 
@@ -183,13 +189,14 @@ fn main() -> ExitCode {
         "font" => font::run(&root).err().into_iter().collect(),
         "build" => image::build(&root).err().into_iter().collect(),
         "test-qemu" => image::test_qemu(&root).err().into_iter().collect(),
+        "run" => image::run_qemu(&root).err().into_iter().collect(),
         "check-aarch64" => image::check_aarch64(&root).err().into_iter().collect(),
         "check-elf" => {
             println!("{cmd}: nothing to check yet");
             return ExitCode::SUCCESS;
         }
         _ => {
-            eprintln!("usage: cargo xtask check-deps|check-safety|check-elf|check-aarch64|build|test-qemu|font");
+            eprintln!("usage: cargo xtask check-deps|check-safety|check-elf|check-aarch64|build|run|test-qemu|font");
             return ExitCode::from(2);
         }
     };

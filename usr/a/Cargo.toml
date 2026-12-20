@@ -1,0 +1,13 @@
+[package]
+name = "usr-a"
+version = "0.1.0"
+edition.workspace = true
+
+[[bin]]
+name = "a"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+sdk-std = { path = "../../sdk/std" }
