@@ -410,9 +410,10 @@ fn qemu_aarch64(root: &Path) -> Result<Command, String> {
     let vars_src = env::var("AAVMF_VARS").unwrap_or("/usr/share/AAVMF/AAVMF_VARS.fd".into());
     let vars = root.join("target/mtos-aarch64/vars.fd");
     fs::copy(&vars_src, &vars).map_err(|e| format!("{vars_src}: {e}"))?;
-    // edk2 publishes the device tree only when QEMU gives it no ACPI.
+    // edk2 publishes the device tree only when QEMU gives it no ACPI; with
+    // virtualization it runs at EL2, as the Pi's firmware does.
     let mut c = Command::new("qemu-system-aarch64");
-    c.args(["-machine", "virt,acpi=off", "-cpu", "cortex-a72", "-m", "256M", "-smp", "1"])
+    c.args(["-machine", "virt,acpi=off,virtualization=on", "-cpu", "cortex-a72", "-m", "256M", "-smp", "1"])
         .args(["-nodefaults", "-serial", "stdio", "-no-reboot"])
         .arg("-drive")
         .arg(format!("if=pflash,format=raw,readonly=on,file={code}"))

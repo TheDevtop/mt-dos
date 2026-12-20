@@ -1,52 +1,94 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! aarch64: PL011 found through the DTB, 4 KiB-granule descriptors, EL2 ->
-//! EL1h drop and MMU switch. Compile-checked in M1; first run in M2.
+//! aarch64: a PL011 or Mini UART found through the DTB, 4 KiB-granule
+//! descriptors, EL2 -> EL1h drop and MMU switch.
 
 use core::arch::{asm, global_asm};
 
 use base_bootabi::EarlyUartKind;
 use base_rtl::elf64::EM_AARCH64;
-use base_rtl::fdt;
+use base_rtl::fdt::{self, Node};
 
+use crate::Fail;
 use crate::handoff::Attr;
 
 pub const MACHINE: u16 = EM_AARCH64;
 pub const R_RELATIVE: u32 = 1027;
 pub const ARCH: base_bootabi::BootArch = base_bootabi::BootArch::Aarch64;
 
-/// A PL011 at its physical address (identity-mapped by the firmware).
+/// The firmware's console UART at its physical address (identity-mapped
+/// by the firmware), as the firmware set it up.
 pub struct Serial {
+    kind: EarlyUartKind,
     base: u64,
 }
 
+fn uart_kind(n: &Node) -> Option<EarlyUartKind> {
+    if n.is_compatible("arm,pl011") {
+        return Some(EarlyUartKind::Pl011);
+    }
+    if n.is_compatible("brcm,bcm2835-aux-uart") {
+        return Some(EarlyUartKind::MiniUart);
+    }
+    None
+}
+
 impl Serial {
+    /// /chosen stdout-path if it names a UART we can drive, else the first
+    /// PL011 or Mini UART; its address translated out of the buses above
+    /// (the Pi's sit at bus address 0x7e..., seen at 0xfe...).
     pub fn init(dtb: Option<&[u8]>) -> Option<Serial> {
         let t = fdt::parse(dtb?).ok()?;
         let n = t
             .stdout()
-            .filter(|n| n.is_compatible("arm,pl011"))
-            .or_else(|| t.find_compatible("arm,pl011"))?;
-        let (base, _) = n.reg().next()?;
-        Some(Serial { base })
+            .filter(|n| uart_kind(n).is_some())
+            .or_else(|| t.nodes().find(|n| uart_kind(n).is_some()))?;
+        let base = t.translate(&n, n.reg().next()?.0)?;
+        Some(Serial { kind: uart_kind(&n)?, base })
     }
 
     pub fn write_byte(&self, b: u8) {
-        let fr = (self.base + 0x18) as *const u32;
-        let dr = self.base as *mut u32;
-        // SAFETY: base is the PL011 the firmware's DTB names, mapped as
+        // PL011: FR.TXFF, DR. Mini UART: AUX_MU_LSR TX empty, AUX_MU_IO.
+        let (status, busy, data) = match self.kind {
+            EarlyUartKind::MiniUart => (self.base + 0x14, 0, self.base),
+            _ => (self.base + 0x18, 1 << 5, self.base),
+        };
+        // SAFETY: base is the UART the firmware's DTB names, mapped as
         // device memory by the firmware and used only by the loader.
         unsafe {
-            while fr.read_volatile() & 1 << 5 != 0 {
+            while (status as *const u32).read_volatile() & (1 << 5) == busy {
                 core::hint::spin_loop();
             }
-            dr.write_volatile(b as u32);
+            (data as *mut u32).write_volatile(b as u32);
         }
     }
 
     pub fn uart(&self) -> (EarlyUartKind, u64) {
-        (EarlyUartKind::Pl011, self.base)
+        (self.kind, self.base)
     }
+}
+
+/// What the hand-off needs of the CPU: 4 KiB granules, a PARange TCR can
+/// take, and, if we run at EL2, no VHE (we drop to EL1 in place).
+pub fn check() -> Result<(), Fail> {
+    let (mmfr0, el): (u64, u64);
+    // SAFETY: reading ID registers and CurrentEL has no side effects.
+    unsafe { asm!("mrs {}, id_aa64mmfr0_el1", "mrs {}, CurrentEL", out(reg) mmfr0, out(reg) el, options(nomem, nostack, preserves_flags)) };
+    if mmfr0 >> 28 & 0xF == 0xF {
+        return Err(("no 4 KiB translation granule", mmfr0));
+    }
+    if mmfr0 & 0xF > 6 {
+        return Err(("unknown PARange", mmfr0));
+    }
+    if el >> 2 & 3 == 2 {
+        let hcr: u64;
+        // SAFETY: at EL2, reading HCR_EL2 has no side effects.
+        unsafe { asm!("mrs {}, hcr_el2", out(reg) hcr, options(nomem, nostack, preserves_flags)) };
+        if hcr & 1 << 34 != 0 {
+            return Err(("firmware runs EL2 with VHE (HCR_EL2.E2H)", hcr));
+        }
+    }
+    Ok(())
 }
 
 const VALID: u64 = 1 << 0;

@@ -61,6 +61,11 @@ const PCD: u64 = 1 << 4;
 const PS: u64 = 1 << 7;
 const NX: u64 = 1 << 63;
 
+/// Long mode and NX are all the hand-off needs, and UEFI gives both.
+pub fn check() -> Result<(), crate::Fail> {
+    Ok(())
+}
+
 pub fn table_entry(pa: u64) -> u64 {
     pa | P | W
 }

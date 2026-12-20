@@ -537,5 +537,5 @@ pub type DriverEntryFn = extern "C" fn(
 * `cargo xtask check-elf`: Validates `mtoskrnl.exe` (`MT_KIND_KRNL`), `sys-virtio-blk.sys`, `sys-fat.sys`, and `amd64`-only `sys-ps2kbd.sys`.
 * `cargo xtask check-aarch64`: Compile-checks `mtoskrnl.exe` (`aarch64` QEMU `virt`), `bootaa64.efi`, `mtos.dll`, `sys-virtio-blk.sys`, `sys-fat.sys` (excludes `sys-ps2kbd.sys`, **11A** / **22B**).
 * `cargo xtask test-qemu`: Automated QEMU/OVMF `amd64` smoke test covering `COM1` RX, `cmd.exe` commands, and `a.exe | b.exe`.
-* `cargo xtask test-qemu -a`: Boots `bootaa64.efi` and `mtoskrnl.exe` on QEMU `virt` (`cortex-a72`, AAVMF, `acpi=off` so the firmware publishes the DT) and waits for every self-check up to driver load/unload (`sys-test.sys`); Phase 1 has no aarch64 disk driver yet.
+* `cargo xtask test-qemu -a`: Boots `bootaa64.efi` and `mtoskrnl.exe` on QEMU `virt` (`cortex-a72`, AAVMF entering at EL2 like the Pi firmware, `acpi=off` so the firmware publishes the DT) and waits for every self-check up to driver load/unload (`sys-test.sys`); Phase 1 has no aarch64 disk driver yet.
 * **Deferred past M1:** Phase 2 `BackingPager` (**4A**), SMP/IPI (**5A**), driver crypto (**9C**), live NIC + IPv4 TCP/UDP (**24A**), `MTOS_WAIT_SHARED` (**18A**), bare-metal `mtoskrnl-hal-plat-pc` & Pi 4 `mtoskrnl-hal-plat-rpi`, in-house TCP/IP stack.

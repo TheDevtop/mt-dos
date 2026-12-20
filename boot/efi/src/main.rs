@@ -202,6 +202,7 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     if cfg!(target_arch = "aarch64") && dtb_phys == 0 {
         fail(&mut log, "firmware tables", ("no device tree", 0));
     }
+    arch::check().unwrap_or_else(|e| fail(&mut log, "check cpu", e));
     let _ = writeln!(log, "kernel {:#x} bytes, entry {:#x}; boot.bnd {} entries", kernel.image.len, kernel.entry, nbnd);
 
     let step = "prepare hand-off";

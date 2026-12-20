@@ -302,19 +302,21 @@ Uncompressed little-endian archive packed by `xtask`:
 
 ### 7.2 `aarch64` (`bootaa64.efi` — M1 Compile-Check, M2 Raspberry Pi 4 / 400)
 
+* **CPU Check (before `ExitBootServices`):** `ID_AA64MMFR0_EL1.TGran4` must offer 4 KiB granules and `PARange` must be one `TCR_EL1.IPS` takes (`0`–`6`); at EL2, `HCR_EL2.E2H` must be clear. Firmware running EL2 with VHE is refused with `[BOOT-ERR] check cpu` rather than switched out of in place: the Pi 4 / 400's Cortex-A72 (ARMv8.0) has no VHE.
 * **Exception Level Drop (EL2 -> EL1h):**
-  * Detect `CurrentEL`. If in EL2: check `HCR_EL2.E2H` (disable VHE traps cleanly if present), set `HCR_EL2.RW = 1`, configure `CNTHCTL_EL2` (`EL1PCTEN | EL1PCEN`), zero `CNTVOFF_EL2`, configure `MDCR_EL2` and `CPTR_EL2` (no FP/debug traps), ensure `SCTLR_EL1` starts cleanly before enabling kernel MMU, install a safe early `VBAR_EL1` halt stub, set `SPSR_EL2 = 0b00101` (EL1h, `DAIF` masked), set `ELR_EL2 = el1_entry`, and execute `eret`.
+  * Detect `CurrentEL`. If in EL2 (E2H already known clear): set `HCR_EL2.RW = 1`, configure `CNTHCTL_EL2` (`EL1PCTEN | EL1PCEN`), zero `CNTVOFF_EL2`, configure `MDCR_EL2` and `CPTR_EL2` (no FP/debug traps), ensure `SCTLR_EL1` starts cleanly before enabling kernel MMU, install a safe early `VBAR_EL1` halt stub, set `SPSR_EL2 = 0b00101` (EL1h, `DAIF` masked), set `ELR_EL2 = el1_entry`, and execute `eret`.
 * **MMU & Attributes:** Validate `ID_AA64MMFR0_EL1.TGran4` (4 KiB granule supported) and `PARange`. Configure `MAIR_EL1` (Normal Write-Back RAM vs. Normal Non-Cacheable / Device-nGnRnE MMIO), `TCR_EL1`, `TTBR1_EL1` (higher-half `mtoskrnl.exe` with `UXN`/`PXN` + RAM-only HHDM + **separate MMIO region** for framebuffer & UART), and temporary `TTBR0_EL1` identity trampoline.
 * **Cache Coherency:** Clean D-cache lines for `mtoskrnl.exe`, `BootInfo`, `boot.bnd`, and page tables to Point of Unification; `ic iallu`; `tlbi vmalle1`; `dsb sy; isb`.
 * **Entry ABI:** `x0` = HHDM pointer to `BootInfo`; `sp` = 16-byte-aligned top of 128 KiB (256 KiB debug) kernel boot stack with guard page below.
-* **Early Serial Discovery (31A):** Parse DTB via `base_rtl::fdt` (`#![forbid(unsafe_code)]`) to discover `Pl011` or `MiniUart` base address and record `early_uart_kind`/`early_uart_phys`—zero hardcoded board addresses.
+* **Early Serial Discovery (31A):** Parse DTB via `base_rtl::fdt` (`#![forbid(unsafe_code)]`) to discover `Pl011` (`arm,pl011`) or `MiniUart` (`brcm,bcm2835-aux-uart`): `/chosen` `stdout-path` if it names one, else the first in the tree. Its `reg` is translated through the buses' `ranges` (`base_rtl::fdt::translate`): the Pi's UARTs sit at bus addresses `0x7e...`, seen by the CPU at `0xfe...`. The UART is used as the firmware set it up (`early_uart_baud = 0`): PL011 waits on `FR.TXFF`, the Mini UART on `AUX_MU_LSR` bit 5 (transmitter empty). Zero hardcoded board addresses.
+* **Raspberry Pi 4 / 400 firmware:** the Pi UEFI firmware on the microSD card must hand over a device tree (Advanced Configuration: System Table Selection `DeviceTree` or `ACPI+DeviceTree`); it starts the loader at EL2 from `\EFI\BOOT\BOOTAA64.EFI` on the USB 3 SSD. `cargo xtask test-qemu -a` boots the same way: AAVMF at EL2 (`virt,virtualization=on`, `cortex-a72`) with only a device tree (`acpi=off`).
 
 ---
 
 ## 8. Error Handling & Diagnostics
 
 * **Pre-`ExitBootServices`:** Print `[BOOT-ERR] <step>: <reason> (status=0x...)` to serial and `boot-vid`, then halt (`hlt` / `wfe`). Never silently drop back to the UEFI shell.
-* **Key Error Cases:** Missing `\MTOS\mtoskrnl.exe` or `boot.bnd`; `base_rtl::elf64` failure (including wrong `MT_KIND_*`, `RWX`, `DT_REL`, overlapping `PT_LOAD`); corrupt/overlapping/duplicate `MTDB` entries; missing ACPI RSDP (`amd64`) or DTB (`aarch64`); unsupported 4 KiB granule on `aarch64`; `ExitBootServices` retry exhaustion; insufficient contiguous RAM.
+* **Key Error Cases:** Missing `\MTOS\mtoskrnl.exe` or `boot.bnd`; `base_rtl::elf64` failure (including wrong `MT_KIND_*`, `RWX`, `DT_REL`, overlapping `PT_LOAD`); corrupt/overlapping/duplicate `MTDB` entries; missing ACPI RSDP (`amd64`) or DTB (`aarch64`); unsupported 4 KiB granule, unknown `PARange` or firmware at EL2 with VHE on `aarch64`; `ExitBootServices` retry exhaustion; insufficient contiguous RAM.
 * **Post-`ExitBootServices`:** No UEFI calls allowed; draw fatal banner directly via mapped framebuffer or emit raw serial bytes, then halt forever.
 
 ---
