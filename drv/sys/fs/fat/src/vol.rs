@@ -6,7 +6,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use base_abi::{DOS_ERR_ACCESS, DOS_ERR_BAD_FORMAT, DOS_ERR_IO, DOS_ERR_NO_MEM, DOS_ERR_NOT_FOUND, DosStatus};
+use base_abi::{MTOS_ERR_ACCESS, MTOS_ERR_BAD_FORMAT, MTOS_ERR_IO, MTOS_ERR_NO_MEM, MTOS_ERR_NOT_FOUND, MtStatus};
 use base_proto::{MAX_MSIZE, MAXWELEM, Msg, OREAD, ORDWR, decode};
 use sdk_kdrv::Host;
 
@@ -32,8 +32,8 @@ fn le64(b: &[u8], o: usize) -> u64 {
     le32(b, o) as u64 | (le32(b, o + 4) as u64) << 32
 }
 
-fn byte_off(lba: u64) -> Result<u64, DosStatus> {
-    lba.checked_mul(SECTOR as u64).ok_or(DOS_ERR_IO)
+fn byte_off(lba: u64) -> Result<u64, MtStatus> {
+    lba.checked_mul(SECTOR as u64).ok_or(MTOS_ERR_IO)
 }
 
 struct Disk {
@@ -43,7 +43,7 @@ struct Disk {
 }
 
 impl Disk {
-    fn open(host: Host, chan: u64) -> Result<Disk, DosStatus> {
+    fn open(host: Host, chan: u64) -> Result<Disk, MtStatus> {
         host.call(chan, &Msg::Tattach { fid: ROOT_FID, args: b"" })?;
         let mut w = [""; MAXWELEM];
         w[0] = "data";
@@ -53,7 +53,7 @@ impl Disk {
         let d = Disk { host, chan, ro: false };
         match host.call(chan, &Msg::Topen { fid: DATA_FID, mode: ORDWR }) {
             Ok(_) => Ok(d),
-            Err(DOS_ERR_ACCESS) => {
+            Err(MTOS_ERR_ACCESS) => {
                 host.call(chan, &Msg::Topen { fid: DATA_FID, mode: OREAD })?;
                 Ok(Disk { ro: true, ..d })
             }
@@ -62,22 +62,22 @@ impl Disk {
     }
 
     // Whole sectors from lba into buf.
-    fn read(&self, lba: u64, buf: &mut [u8]) -> Result<(), DosStatus> {
+    fn read(&self, lba: u64, buf: &mut [u8]) -> Result<(), MtStatus> {
         let base = byte_off(lba)?;
         for (i, c) in buf.chunks_mut(IO_MAX).enumerate() {
             let m = Msg::Tread { fid: DATA_FID, offset: base + (i * IO_MAX) as u64, count: c.len() as u32 };
             let rep = self.host.call(self.chan, &m)?;
             match decode(&rep, MAX_MSIZE)? {
                 (_, Msg::Rread { data }) if data.len() == c.len() => c.copy_from_slice(data),
-                _ => return Err(DOS_ERR_IO),
+                _ => return Err(MTOS_ERR_IO),
             }
         }
         Ok(())
     }
 
-    fn write(&self, lba: u64, buf: &[u8]) -> Result<(), DosStatus> {
+    fn write(&self, lba: u64, buf: &[u8]) -> Result<(), MtStatus> {
         if self.ro {
-            return Err(DOS_ERR_ACCESS);
+            return Err(MTOS_ERR_ACCESS);
         }
         let base = byte_off(lba)?;
         for (i, c) in buf.chunks(IO_MAX).enumerate() {
@@ -85,7 +85,7 @@ impl Disk {
             let rep = self.host.call(self.chan, &m)?;
             match decode(&rep, MAX_MSIZE)? {
                 (_, Msg::Rwrite { count }) if count as usize == c.len() => {}
-                _ => return Err(DOS_ERR_IO),
+                _ => return Err(MTOS_ERR_IO),
             }
         }
         Ok(())
@@ -136,14 +136,14 @@ fn bpb(b: &[u8]) -> Option<Bpb> {
 }
 
 // The first sectors of the disk's partitions, GPT or MBR, in table order.
-fn partitions(d: &Disk) -> Result<Vec<u64>, DosStatus> {
+fn partitions(d: &Disk) -> Result<Vec<u64>, MtStatus> {
     let mut s = [0u8; SECTOR];
     d.read(1, &mut s)?;
     let mut v = Vec::new();
     if &s[..8] == b"EFI PART" {
         let (lba, n, size) = (le64(&s, 72), le32(&s, 80).min(128) as usize, le32(&s, 84) as usize);
         if !(128..=SECTOR).contains(&size) || SECTOR % size != 0 {
-            return Err(DOS_ERR_BAD_FORMAT);
+            return Err(MTOS_ERR_BAD_FORMAT);
         }
         let mut t = vec![0u8; (n * size).div_ceil(SECTOR) * SECTOR];
         d.read(lba, &mut t)?;
@@ -185,7 +185,7 @@ pub struct Vol {
 impl Vol {
     /// Opens chan's data and the FAT32 file system on partition part
     /// (1-based), or on the first that holds one.
-    pub fn mount(host: Host, chan: u64, part: Option<usize>) -> Result<Vol, DosStatus> {
+    pub fn mount(host: Host, chan: u64, part: Option<usize>) -> Result<Vol, MtStatus> {
         let disk = Disk::open(host, chan)?;
         let mut parts = partitions(&disk)?;
         if parts.is_empty() {
@@ -204,8 +204,8 @@ impl Vol {
                 break;
             }
         }
-        let (base, b) = found.ok_or(DOS_ERR_NOT_FOUND)?;
-        let bad = DOS_ERR_BAD_FORMAT;
+        let (base, b) = found.ok_or(MTOS_ERR_NOT_FOUND)?;
+        let bad = MTOS_ERR_BAD_FORMAT;
         let fat = base.checked_add(b.reserved).ok_or(bad)?;
         let data = b.fat_len.checked_mul(b.nfats).and_then(|n| fat.checked_add(n)).ok_or(bad)?;
         let end = base.checked_add(b.total).ok_or(bad)?;
@@ -249,9 +249,9 @@ impl Vol {
     }
 
     // The FAT sector holding cluster c's entry, and the entry's offset.
-    fn fat_at(&mut self, c: u32) -> Result<(u64, usize), DosStatus> {
+    fn fat_at(&mut self, c: u32) -> Result<(u64, usize), MtStatus> {
         if !self.valid(c) {
-            return Err(DOS_ERR_IO);
+            return Err(MTOS_ERR_IO);
         }
         let off = c as u64 * 4;
         let lba = self.fat + off / SECTOR as u64;
@@ -263,16 +263,16 @@ impl Vol {
         Ok((lba, (off % SECTOR as u64) as usize))
     }
 
-    fn get(&mut self, c: u32) -> Result<u32, DosStatus> {
+    fn get(&mut self, c: u32) -> Result<u32, MtStatus> {
         let (_, i) = self.fat_at(c)?;
-        let s = &self.cache.as_ref().ok_or(DOS_ERR_IO)?.1;
+        let s = &self.cache.as_ref().ok_or(MTOS_ERR_IO)?.1;
         Ok(le32(s, i) & MASK)
     }
 
     // Sets cluster c's entry in every FAT copy, keeping the top bits.
-    fn set(&mut self, c: u32, v: u32) -> Result<(), DosStatus> {
+    fn set(&mut self, c: u32, v: u32) -> Result<(), MtStatus> {
         let (lba, i) = self.fat_at(c)?;
-        let s = &mut self.cache.as_mut().ok_or(DOS_ERR_IO)?.1;
+        let s = &mut self.cache.as_mut().ok_or(MTOS_ERR_IO)?.1;
         let old = le32(s, i);
         s[i..i + 4].copy_from_slice(&(old & !MASK | v & MASK).to_le_bytes());
         let copy = *s;
@@ -283,7 +283,7 @@ impl Vol {
     }
 
     // Free counts are not kept: FSInfo says unknown once anything moves.
-    fn stale_fsinfo(&mut self) -> Result<(), DosStatus> {
+    fn stale_fsinfo(&mut self) -> Result<(), MtStatus> {
         let Some(lba) = self.fsinfo.filter(|_| !self.fsinfo_stale) else {
             return Ok(());
         };
@@ -298,16 +298,16 @@ impl Vol {
     }
 
     /// The cluster after c, None at the end of its chain.
-    pub fn next(&mut self, c: u32) -> Result<Option<u32>, DosStatus> {
+    pub fn next(&mut self, c: u32) -> Result<Option<u32>, MtStatus> {
         match self.get(c)? {
             v if v >= EOC => Ok(None),
             v if self.valid(v) => Ok(Some(v)),
-            _ => Err(DOS_ERR_IO),
+            _ => Err(MTOS_ERR_IO),
         }
     }
 
     /// A free cluster, made the end of a chain and linked after prev.
-    pub fn alloc(&mut self, prev: Option<u32>) -> Result<u32, DosStatus> {
+    pub fn alloc(&mut self, prev: Option<u32>) -> Result<u32, MtStatus> {
         let n = self.nclusters;
         for k in 0..n {
             let c = 2 + (self.hint - 2 + k) % n;
@@ -320,10 +320,10 @@ impl Vol {
                 return Ok(c);
             }
         }
-        Err(DOS_ERR_NO_MEM)
+        Err(MTOS_ERR_NO_MEM)
     }
 
-    pub fn free_chain(&mut self, first: u32) -> Result<(), DosStatus> {
+    pub fn free_chain(&mut self, first: u32) -> Result<(), MtStatus> {
         let mut c = Some(first).filter(|&c| c != 0);
         for _ in 0..self.nclusters {
             let Some(x) = c else {
@@ -332,13 +332,13 @@ impl Vol {
             c = self.next(x)?;
             self.set(x, 0)?;
         }
-        Err(DOS_ERR_IO)
+        Err(MTOS_ERR_IO)
     }
 
     // Where bytes [off, off+len) of the chain from first lie: runs of
     // adjacent clusters as (sector, byte offset from it, length). Short
     // if the chain ends first.
-    fn segs(&mut self, first: u32, off: u64, len: usize) -> Result<Vec<(u64, u64, usize)>, DosStatus> {
+    fn segs(&mut self, first: u32, off: u64, len: usize) -> Result<Vec<(u64, u64, usize)>, MtStatus> {
         let cs = self.csize() as u64;
         let mut v = Vec::new();
         let mut c = first;
@@ -365,13 +365,13 @@ impl Vol {
                 _ => break,
             }
             if v.len() > self.nclusters as usize {
-                return Err(DOS_ERR_IO);
+                return Err(MTOS_ERR_IO);
             }
         }
         Ok(v)
     }
 
-    fn read_span(&self, lba: u64, pos: u64, out: &mut [u8]) -> Result<(), DosStatus> {
+    fn read_span(&self, lba: u64, pos: u64, out: &mut [u8]) -> Result<(), MtStatus> {
         let lba = lba + pos / SECTOR as u64;
         let skip = (pos % SECTOR as u64) as usize;
         if skip == 0 && out.len() % SECTOR == 0 {
@@ -383,7 +383,7 @@ impl Vol {
         Ok(())
     }
 
-    fn write_span(&self, lba: u64, pos: u64, data: &[u8]) -> Result<(), DosStatus> {
+    fn write_span(&self, lba: u64, pos: u64, data: &[u8]) -> Result<(), MtStatus> {
         let lba = lba + pos / SECTOR as u64;
         let skip = (pos % SECTOR as u64) as usize;
         if skip == 0 && data.len() % SECTOR == 0 {
@@ -396,7 +396,7 @@ impl Vol {
     }
 
     /// Bytes of the chain from first at off; fewer if the chain ends.
-    pub fn read_at(&mut self, first: u32, off: u64, out: &mut [u8]) -> Result<usize, DosStatus> {
+    pub fn read_at(&mut self, first: u32, off: u64, out: &mut [u8]) -> Result<usize, MtStatus> {
         if first == 0 {
             return Ok(0);
         }
@@ -409,7 +409,7 @@ impl Vol {
     }
 
     /// Writes data at off, growing the chain from *first (0: none yet).
-    pub fn write_at(&mut self, first: &mut u32, off: u64, data: &[u8]) -> Result<(), DosStatus> {
+    pub fn write_at(&mut self, first: &mut u32, off: u64, data: &[u8]) -> Result<(), MtStatus> {
         let need = (off + data.len() as u64).div_ceil(self.csize() as u64);
         if need == 0 {
             return Ok(());
@@ -433,20 +433,20 @@ impl Vol {
     }
 
     /// Zeroes cluster c.
-    pub fn zero(&mut self, c: u32) -> Result<(), DosStatus> {
+    pub fn zero(&mut self, c: u32) -> Result<(), MtStatus> {
         let z = vec![0u8; self.csize()];
         self.disk.write(self.lba(c), &z)
     }
 
     /// The directory whose chain starts at c, whole, with each sector's
     /// address.
-    pub fn dir(&mut self, c: u32) -> Result<(Vec<u8>, Vec<u64>), DosStatus> {
+    pub fn dir(&mut self, c: u32) -> Result<(Vec<u8>, Vec<u64>), MtStatus> {
         let (mut raw, mut lbas) = (Vec::new(), Vec::new());
         let mut c = Some(c);
         // FAT directories hold at most 65536 entries.
         while let Some(x) = c {
             if raw.len() >= 65536 * 32 {
-                return Err(DOS_ERR_IO);
+                return Err(MTOS_ERR_IO);
             }
             let at = raw.len();
             raw.resize(at + self.csize(), 0);
@@ -458,23 +458,23 @@ impl Vol {
     }
 
     /// The last cluster of the chain from c.
-    pub fn last(&mut self, mut c: u32) -> Result<u32, DosStatus> {
+    pub fn last(&mut self, mut c: u32) -> Result<u32, MtStatus> {
         for _ in 0..self.nclusters {
             match self.next(c)? {
                 Some(n) => c = n,
                 None => return Ok(c),
             }
         }
-        Err(DOS_ERR_IO)
+        Err(MTOS_ERR_IO)
     }
 
-    pub fn sector(&self, lba: u64) -> Result<[u8; SECTOR], DosStatus> {
+    pub fn sector(&self, lba: u64) -> Result<[u8; SECTOR], MtStatus> {
         let mut s = [0u8; SECTOR];
         self.disk.read(lba, &mut s)?;
         Ok(s)
     }
 
-    pub fn put_sector(&self, lba: u64, s: &[u8; SECTOR]) -> Result<(), DosStatus> {
+    pub fn put_sector(&self, lba: u64, s: &[u8; SECTOR]) -> Result<(), MtStatus> {
         self.disk.write(lba, s)
     }
 

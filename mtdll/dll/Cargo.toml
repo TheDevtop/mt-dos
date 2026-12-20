@@ -1,0 +1,16 @@
+[package]
+name = "mtdll-dll"
+version = "0.1.0"
+edition.workspace = true
+
+[lib]
+name = "mtos"
+crate-type = ["cdylib"]
+test = false
+bench = false
+
+[dependencies]
+base-abi = { path = "../../base/abi" }
+mtdll-ldr = { path = "../ldr" }
+mtdll-rt = { path = "../rt" }
+mtdll-sys = { path = "../sys" }

@@ -7,9 +7,9 @@ mod wire;
 
 pub use wire::{Header, Msg, decode, dir_read, encode, twalk, valid_name};
 
-use base_abi::{DOS_ERR_INVALID_ARG, DOS_ERR_UNSUPPORTED, DosStatus};
+use base_abi::{MTOS_ERR_INVALID_ARG, MTOS_ERR_UNSUPPORTED, MtStatus};
 
-pub const PROTO_VERSION: &str = "MTDOS-1.0";
+pub const PROTO_VERSION: &str = "MTOS-1.0";
 pub const HEADER_LEN: usize = 7;
 pub const DEFAULT_MSIZE: u32 = 65_536;
 pub const MAX_MSIZE: u32 = 1_048_576;
@@ -111,9 +111,9 @@ impl Stat {
         core::str::from_utf8(&self.name[..self.name_len as usize]).unwrap_or("")
     }
 
-    pub fn set_name(&mut self, name: &str) -> Result<(), DosStatus> {
+    pub fn set_name(&mut self, name: &str) -> Result<(), MtStatus> {
         if name.len() > STAT_NAME_MAX || name.contains('\0') {
-            return Err(DOS_ERR_INVALID_ARG);
+            return Err(MTOS_ERR_INVALID_ARG);
         }
         self.name[..name.len()].copy_from_slice(name.as_bytes());
         self.name_len = name.len() as u8;
@@ -147,22 +147,22 @@ impl WalkResult {
 }
 
 pub trait Server {
-    fn version(&mut self, ctx: ReqCtx, msize: u32, version: &str) -> Result<(u32, &str), DosStatus>;
-    fn attach(&mut self, ctx: ReqCtx, fid: u32, attach_args: &[u8]) -> Result<Qid, DosStatus>;
-    fn flush(&mut self, ctx: ReqCtx, old_tag: u16) -> Result<(), DosStatus>;
-    fn walk(&mut self, ctx: ReqCtx, fid: u32, new_fid: u32, wnames: &[&str]) -> Result<WalkResult, DosStatus>;
-    fn open(&mut self, ctx: ReqCtx, fid: u32, mode: u8) -> Result<(Qid, u32), DosStatus>;
-    fn create(&mut self, ctx: ReqCtx, fid: u32, name: &str, mode: u8, kind: u8) -> Result<(Qid, u32), DosStatus>;
-    fn read(&mut self, ctx: ReqCtx, fid: u32, offset: u64, out: &mut [u8]) -> Result<usize, DosStatus>;
-    fn write(&mut self, ctx: ReqCtx, fid: u32, offset: u64, data: &[u8]) -> Result<usize, DosStatus>;
-    fn stat(&mut self, ctx: ReqCtx, fid: u32, out: &mut Stat) -> Result<(), DosStatus>;
-    fn wstat(&mut self, ctx: ReqCtx, fid: u32, stat: &Stat) -> Result<(), DosStatus>;
-    fn remove(&mut self, ctx: ReqCtx, fid: u32) -> Result<(), DosStatus>;
-    fn clunk(&mut self, ctx: ReqCtx, fid: u32) -> Result<(), DosStatus>;
-    fn shutdown(&mut self, _ctx: ReqCtx, _fid: u32, _how: u8) -> Result<(), DosStatus> {
-        Err(DOS_ERR_UNSUPPORTED)
+    fn version(&mut self, ctx: ReqCtx, msize: u32, version: &str) -> Result<(u32, &str), MtStatus>;
+    fn attach(&mut self, ctx: ReqCtx, fid: u32, attach_args: &[u8]) -> Result<Qid, MtStatus>;
+    fn flush(&mut self, ctx: ReqCtx, old_tag: u16) -> Result<(), MtStatus>;
+    fn walk(&mut self, ctx: ReqCtx, fid: u32, new_fid: u32, wnames: &[&str]) -> Result<WalkResult, MtStatus>;
+    fn open(&mut self, ctx: ReqCtx, fid: u32, mode: u8) -> Result<(Qid, u32), MtStatus>;
+    fn create(&mut self, ctx: ReqCtx, fid: u32, name: &str, mode: u8, kind: u8) -> Result<(Qid, u32), MtStatus>;
+    fn read(&mut self, ctx: ReqCtx, fid: u32, offset: u64, out: &mut [u8]) -> Result<usize, MtStatus>;
+    fn write(&mut self, ctx: ReqCtx, fid: u32, offset: u64, data: &[u8]) -> Result<usize, MtStatus>;
+    fn stat(&mut self, ctx: ReqCtx, fid: u32, out: &mut Stat) -> Result<(), MtStatus>;
+    fn wstat(&mut self, ctx: ReqCtx, fid: u32, stat: &Stat) -> Result<(), MtStatus>;
+    fn remove(&mut self, ctx: ReqCtx, fid: u32) -> Result<(), MtStatus>;
+    fn clunk(&mut self, ctx: ReqCtx, fid: u32) -> Result<(), MtStatus>;
+    fn shutdown(&mut self, _ctx: ReqCtx, _fid: u32, _how: u8) -> Result<(), MtStatus> {
+        Err(MTOS_ERR_UNSUPPORTED)
     }
-    fn attach_ring(&mut self, _ctx: ReqCtx, _fid: u32, _tx: u32, _rx: u32) -> Result<(u64, u32), DosStatus> {
-        Err(DOS_ERR_UNSUPPORTED)
+    fn attach_ring(&mut self, _ctx: ReqCtx, _fid: u32, _tx: u32, _rx: u32) -> Result<(u64, u32), MtStatus> {
+        Err(MTOS_ERR_UNSUPPORTED)
     }
 }

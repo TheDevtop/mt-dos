@@ -26,7 +26,7 @@ use core::ops::{Deref, DerefMut};
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, Ordering};
 
-use base_abi::{DOS_ERR_BUSY, DOS_ERR_CANCELLED, DOS_ERR_INVALID_ARG, DOS_ERR_WOULD_BLOCK, DOS_OK, DosStatus, MT_KIND_SYS};
+use base_abi::{MTOS_ERR_BUSY, MTOS_ERR_CANCELLED, MTOS_ERR_INVALID_ARG, MTOS_ERR_WOULD_BLOCK, MTOS_OK, MtStatus, MT_KIND_SYS};
 use base_kabi::KDRV_ABI_VERSION;
 use base_proto::{ClientId, MAX_MSIZE, Msg, NO_TAG, ReqCtx, Server, decode};
 
@@ -38,10 +38,10 @@ pub trait Driver: Server + Send + Sized {
     /// The name in the driver's MT_KIND_SYS note, as \dev\kdrv\ lists it.
     const NAME: &'static str;
     /// Called once, from mt_driver_entry; publishes the driver's endpoints.
-    fn init(host: Host, cfg: &[u8]) -> Result<Self, DosStatus>;
+    fn init(host: Host, cfg: &[u8]) -> Result<Self, MtStatus>;
     /// The last call before the kernel unmaps the driver. An error refuses
     /// an unload that is not forced.
-    fn unload(&mut self) -> Result<(), DosStatus> {
+    fn unload(&mut self) -> Result<(), MtStatus> {
         Ok(())
     }
 }
@@ -125,7 +125,7 @@ impl<D> Drop for Guard<'_, D> {
     }
 }
 
-// A request the driver answered DOS_ERR_WOULD_BLOCK: served again after
+// A request the driver answered MTOS_ERR_WOULD_BLOCK: served again after
 // every later request and every wake, until it no longer blocks.
 struct Parked {
     chan: u64,
@@ -150,7 +150,7 @@ unsafe fn slot<'a, D>(ctx: *mut c_void) -> &'a Lock<Slot<D>> {
 }
 
 fn blocked(r: &[u8]) -> bool {
-    matches!(decode(r, MAX_MSIZE), Ok((_, Msg::Rerror { status: DOS_ERR_WOULD_BLOCK, .. })))
+    matches!(decode(r, MAX_MSIZE), Ok((_, Msg::Rerror { status: MTOS_ERR_WOULD_BLOCK, .. })))
 }
 
 // Serving one parked request can unblock another, so go round until
@@ -190,13 +190,13 @@ static NEXT_TAG: AtomicU16 = AtomicU16::new(0);
 impl Host {
     /// Sends m on chan (from open) and waits for its reply, returned
     /// whole; an Rerror comes back as its status. m's tag is chosen here.
-    pub fn call(&self, chan: u64, m: &Msg) -> Result<Vec<u8>, DosStatus> {
+    pub fn call(&self, chan: u64, m: &Msg) -> Result<Vec<u8>, MtStatus> {
         let tag = {
             let mut p = PENDING.lock(*self);
             let t = (0..=u16::MAX)
                 .map(|_| NEXT_TAG.fetch_add(1, Ordering::Relaxed))
                 .find(|t| *t != NO_TAG && !p.contains_key(t))
-                .ok_or(DOS_ERR_BUSY)?;
+                .ok_or(MTOS_ERR_BUSY)?;
             p.insert(t, None);
             t
         };
@@ -259,7 +259,7 @@ extern "C" fn on_flush<D: Driver>(ctx: *mut c_void, chan: u64, old_tag: u16) {
         i.map(|i| g.parked.remove(i))
     };
     if p.is_some() {
-        let _ = h.reply(chan, old_tag, &serve::rerror(old_tag, DOS_ERR_CANCELLED));
+        let _ = h.reply(chan, old_tag, &serve::rerror(old_tag, MTOS_ERR_CANCELLED));
     }
 }
 
@@ -287,7 +287,7 @@ extern "C" fn on_reply(_: *mut c_void, _: u64, tag: u16, resp: ByteSlice) {
 
 extern "C" fn on_unload<D: Driver>(ctx: *mut c_void) -> u32 {
     let Some(h) = host() else {
-        return DOS_ERR_INVALID_ARG;
+        return MTOS_ERR_INVALID_ARG;
     };
     // SAFETY: as in on_msg.
     if let Err(e) = unsafe { slot::<D>(ctx) }.lock(h).d.unload() {
@@ -296,7 +296,7 @@ extern "C" fn on_unload<D: Driver>(ctx: *mut c_void) -> u32 {
     // SAFETY: entry made ctx with Box::into_raw, and once on_unload
     // succeeds the kernel never enters the driver again.
     drop(unsafe { Box::from_raw(ctx as *mut Lock<Slot<D>>) });
-    DOS_OK
+    MTOS_OK
 }
 
 /// mt_driver_entry for D; export_kdrv! calls it.
@@ -308,7 +308,7 @@ extern "C" fn on_unload<D: Driver>(ctx: *mut c_void) -> u32 {
 pub unsafe fn entry<D: Driver>(host: *const HostApi, cfg: ByteSlice, out: *mut DriverVtable) -> u32 {
     HOST.store(host as *mut HostApi, Ordering::Release);
     let Some(h) = self::host() else {
-        return DOS_ERR_INVALID_ARG;
+        return MTOS_ERR_INVALID_ARG;
     };
     let cfg = if cfg.len == 0 {
         &[][..]
@@ -332,18 +332,18 @@ pub unsafe fn entry<D: Driver>(host: *const HostApi, cfg: ByteSlice, out: *mut D
     };
     // SAFETY: the caller's contract.
     unsafe { out.write(vt) };
-    DOS_OK
+    MTOS_OK
 }
 
-// The MT_KIND_SYS note (mtdos-design.md §7.2) in two parts; tgt/sys.ld
+// The MT_KIND_SYS note (mtos-design.md §7.2) in two parts; tgt/sys.ld
 // puts entry_offset between them. desc: kdrv_abi_version, entry_offset,
 // flags, name_len, name.
 
 #[doc(hidden)]
 pub const fn note_head(name: &str) -> [u8; 24] {
     let descsz = 18 + name.len() as u32;
-    let w = [7u32.to_le_bytes(), descsz.to_le_bytes(), MT_KIND_SYS.to_le_bytes()];
-    let n = *b"MT-DOS\0\0";
+    let w = [5u32.to_le_bytes(), descsz.to_le_bytes(), MT_KIND_SYS.to_le_bytes()];
+    let n = *b"MTOS\0\0\0\0";
     let v = KDRV_ABI_VERSION.to_le_bytes();
     let mut b = [0u8; 24];
     let mut i = 0;

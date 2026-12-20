@@ -1,70 +1,70 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The dos.h calls sdk-std uses. Those taking only numbers are safe.
+//! The mtos.h calls sdk-std uses. Those taking only numbers are safe.
 
 use core::ffi::c_void;
 
-use base_abi::{DosBuf, DosMutBuf, DosQid, DosStartupInfo, DosStatus, DosStr};
+use base_abi::{MtBuf, MtMutBuf, MtQid, MtStartupInfo, MtStatus, MtStr};
 
-#[link(name = "dos.dll", kind = "dylib", modifiers = "+verbatim")]
+#[link(name = "mtos.dll", kind = "dylib", modifiers = "+verbatim")]
 unsafe extern "C" {
-    pub fn DosBind(src: DosStr, dst: DosStr, mode: u32) -> DosStatus;
-    pub fn DosMount(server_fid: u32, dst: DosStr, mode: u32, attach_args: DosBuf) -> DosStatus;
-    pub fn DosPostSrv(name: DosStr, server_end: u32) -> DosStatus;
-    pub fn DosWalk(path: DosStr, flags: u32, out_fid: *mut u32, out_qid: *mut DosQid) -> DosStatus;
-    pub fn DosOpen(fid: u32, mode: u8, out_iounit: *mut u32) -> DosStatus;
-    pub fn DosCreate(
+    pub fn MtBind(src: MtStr, dst: MtStr, mode: u32) -> MtStatus;
+    pub fn MtMount(server_fid: u32, dst: MtStr, mode: u32, attach_args: MtBuf) -> MtStatus;
+    pub fn MtPostSrv(name: MtStr, server_end: u32) -> MtStatus;
+    pub fn MtWalk(path: MtStr, flags: u32, out_fid: *mut u32, out_qid: *mut MtQid) -> MtStatus;
+    pub fn MtOpen(fid: u32, mode: u8, out_iounit: *mut u32) -> MtStatus;
+    pub fn MtCreate(
         dir_fid: u32,
-        name: DosStr,
+        name: MtStr,
         mode: u8,
         kind: u8,
         out_fid: *mut u32,
-        out_qid: *mut DosQid,
+        out_qid: *mut MtQid,
         out_iounit: *mut u32,
-    ) -> DosStatus;
-    pub fn DosRead(fid: u32, offset: u64, out: DosMutBuf, out_read: *mut usize) -> DosStatus;
-    pub fn DosWrite(fid: u32, offset: u64, in_: DosBuf, out_written: *mut usize) -> DosStatus;
-    pub fn DosStat(fid: u32, out_stat: DosMutBuf, out_len: *mut usize) -> DosStatus;
-    pub fn DosWstat(fid: u32, in_stat: DosBuf) -> DosStatus;
-    pub safe fn DosRemove(fid: u32) -> DosStatus;
-    pub safe fn DosClunk(fid: u32) -> DosStatus;
-    pub fn DosPipe(out_a: *mut u32, out_b: *mut u32, flags: u32) -> DosStatus;
-    pub safe fn DosShutdown(fid: u32, how: u32) -> DosStatus;
-    pub fn DosSetCwd(path: DosStr) -> DosStatus;
-    pub fn DosGetCwd(out: DosMutBuf, out_len: *mut usize) -> DosStatus;
-    pub fn DosCreateProcess(
+    ) -> MtStatus;
+    pub fn MtRead(fid: u32, offset: u64, out: MtMutBuf, out_read: *mut usize) -> MtStatus;
+    pub fn MtWrite(fid: u32, offset: u64, in_: MtBuf, out_written: *mut usize) -> MtStatus;
+    pub fn MtStat(fid: u32, out_stat: MtMutBuf, out_len: *mut usize) -> MtStatus;
+    pub fn MtWstat(fid: u32, in_stat: MtBuf) -> MtStatus;
+    pub safe fn MtRemove(fid: u32) -> MtStatus;
+    pub safe fn MtClunk(fid: u32) -> MtStatus;
+    pub fn MtPipe(out_a: *mut u32, out_b: *mut u32, flags: u32) -> MtStatus;
+    pub safe fn MtShutdown(fid: u32, how: u32) -> MtStatus;
+    pub fn MtSetCwd(path: MtStr) -> MtStatus;
+    pub fn MtGetCwd(out: MtMutBuf, out_len: *mut usize) -> MtStatus;
+    pub fn MtCreateProcess(
         exe_fid: u32,
-        startup: *const DosStartupInfo,
+        startup: *const MtStartupInfo,
         ns_flags: u32,
         cap_mask: u32,
         out_proc: *mut u64,
-    ) -> DosStatus;
-    pub fn DosWaitProcess(proc_: u64, timeout_ns: u64, out_exit_code: *mut i32) -> DosStatus;
-    pub safe fn DosExitProcess(exit_code: i32) -> !;
-    pub safe fn DosCloseHandle(handle: u64) -> DosStatus;
-    pub fn DosQueryTime(out_mono_ns: *mut u64, out_unix_ns: *mut u64) -> DosStatus;
-    pub fn DosGetRandom(out: DosMutBuf) -> DosStatus;
-    pub fn DosLoadDriver(sys_fid: u32, cfg: DosBuf, ports: DosBuf, out_driver_id: *mut u32) -> DosStatus;
-    pub safe fn DosUnloadDriver(driver_id: u32, flags: u32) -> DosStatus;
-    pub safe fn DosHeapAlloc(size: usize, align: usize) -> *mut c_void;
-    pub fn DosHeapRealloc(ptr: *mut c_void, old_size: usize, new_size: usize, align: usize) -> *mut c_void;
-    pub fn DosHeapFree(ptr: *mut c_void, size: usize, align: usize);
-    pub safe fn DosGetStartupInfo() -> *const DosStartupInfo;
-    pub fn DosAbort(code: DosStatus, reason: DosStr) -> !;
+    ) -> MtStatus;
+    pub fn MtWaitProcess(proc_: u64, timeout_ns: u64, out_exit_code: *mut i32) -> MtStatus;
+    pub safe fn MtExitProcess(exit_code: i32) -> !;
+    pub safe fn MtCloseHandle(handle: u64) -> MtStatus;
+    pub fn MtQueryTime(out_mono_ns: *mut u64, out_unix_ns: *mut u64) -> MtStatus;
+    pub fn MtGetRandom(out: MtMutBuf) -> MtStatus;
+    pub fn MtLoadDriver(sys_fid: u32, cfg: MtBuf, ports: MtBuf, out_driver_id: *mut u32) -> MtStatus;
+    pub safe fn MtUnloadDriver(driver_id: u32, flags: u32) -> MtStatus;
+    pub safe fn MtHeapAlloc(size: usize, align: usize) -> *mut c_void;
+    pub fn MtHeapRealloc(ptr: *mut c_void, old_size: usize, new_size: usize, align: usize) -> *mut c_void;
+    pub fn MtHeapFree(ptr: *mut c_void, size: usize, align: usize);
+    pub safe fn MtGetStartupInfo() -> *const MtStartupInfo;
+    pub fn MtAbort(code: MtStatus, reason: MtStr) -> !;
 }
 
-pub fn str(s: &str) -> DosStr {
-    DosStr { ptr: s.as_ptr() as usize, len: s.len() }
+pub fn str(s: &str) -> MtStr {
+    MtStr { ptr: s.as_ptr() as usize, len: s.len() }
 }
 
-pub fn buf(b: &[u8]) -> DosBuf {
-    DosBuf { ptr: b.as_ptr() as usize, len: b.len() }
+pub fn buf(b: &[u8]) -> MtBuf {
+    MtBuf { ptr: b.as_ptr() as usize, len: b.len() }
 }
 
-pub fn buf_mut(b: &mut [u8]) -> DosMutBuf {
-    DosMutBuf { ptr: b.as_mut_ptr() as usize, len: b.len() }
+pub fn buf_mut(b: &mut [u8]) -> MtMutBuf {
+    MtMutBuf { ptr: b.as_mut_ptr() as usize, len: b.len() }
 }
 
-pub fn ok(s: DosStatus) -> Result<(), DosStatus> {
-    if s == base_abi::DOS_OK { Ok(()) } else { Err(s) }
+pub fn ok(s: MtStatus) -> Result<(), MtStatus> {
+    if s == base_abi::MTOS_OK { Ok(()) } else { Err(s) }
 }

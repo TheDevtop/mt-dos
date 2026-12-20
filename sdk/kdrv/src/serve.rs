@@ -1,18 +1,18 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! One T-message through a Server, as doskrnl_msg::serve does it for the
+//! One T-message through a Server, as mtoskrnl_msg::serve does it for the
 //! built-in servers.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
-use base_abi::{DOS_ERR_BAD_FORMAT, DOS_ERR_BUFFER_TOO_SMALL, DOS_ERR_NOT_FOUND, DosStatus};
+use base_abi::{MTOS_ERR_BAD_FORMAT, MTOS_ERR_BUFFER_TOO_SMALL, MTOS_ERR_NOT_FOUND, MtStatus};
 use base_proto::{HEADER_LEN, IOHDR, MAX_MSIZE, Msg, NO_TAG, ReqCtx, Server, Stat, decode, encode};
 
-pub(crate) fn encode_vec(tag: u16, m: &Msg) -> Result<Vec<u8>, DosStatus> {
+pub(crate) fn encode_vec(tag: u16, m: &Msg) -> Result<Vec<u8>, MtStatus> {
     let mut buf = vec![0; 512];
     let n = match encode(tag, m, &mut buf) {
-        Err(DOS_ERR_BUFFER_TOO_SMALL) => {
+        Err(MTOS_ERR_BUFFER_TOO_SMALL) => {
             buf = vec![0; MAX_MSIZE as usize];
             encode(tag, m, &mut buf)?
         }
@@ -22,7 +22,7 @@ pub(crate) fn encode_vec(tag: u16, m: &Msg) -> Result<Vec<u8>, DosStatus> {
     Ok(buf)
 }
 
-pub(crate) fn rerror(tag: u16, status: DosStatus) -> Vec<u8> {
+pub(crate) fn rerror(tag: u16, status: MtStatus) -> Vec<u8> {
     encode_vec(tag, &Msg::Rerror { status, diag: "" }).unwrap_or_default()
 }
 
@@ -37,7 +37,7 @@ pub fn serve(s: &mut dyn Server, ctx: ReqCtx, req: &[u8]) -> Vec<u8> {
     };
     let tag = h.tag;
     let enc = |m: &Msg| encode_vec(tag, m);
-    let r: Result<Vec<u8>, DosStatus> = match m {
+    let r: Result<Vec<u8>, MtStatus> = match m {
         Msg::Tversion { msize, version } => {
             s.version(ctx, msize, version).and_then(|(msize, version)| enc(&Msg::Rversion { msize, version }))
         }
@@ -46,7 +46,7 @@ pub fn serve(s: &mut dyn Server, ctx: ReqCtx, req: &[u8]) -> Vec<u8> {
         Msg::Twalk { fid, new_fid, nwname, wname } => {
             let names = &wname[..nwname as usize];
             match s.walk(ctx, fid, new_fid, names) {
-                Ok(w) if !names.is_empty() && w.nwqid == 0 => Err(DOS_ERR_NOT_FOUND),
+                Ok(w) if !names.is_empty() && w.nwqid == 0 => Err(MTOS_ERR_NOT_FOUND),
                 Ok(w) => enc(&Msg::Rwalk(w)),
                 Err(e) => Err(e),
             }
@@ -73,7 +73,7 @@ pub fn serve(s: &mut dyn Server, ctx: ReqCtx, req: &[u8]) -> Vec<u8> {
         Msg::Tring { fid, tx_bytes, rx_bytes } => s
             .attach_ring(ctx, fid, tx_bytes, rx_bytes)
             .and_then(|(section_id, flags)| enc(&Msg::Rring { section_id, flags })),
-        _ => Err(DOS_ERR_BAD_FORMAT),
+        _ => Err(MTOS_ERR_BAD_FORMAT),
     };
     r.unwrap_or_else(|e| rerror(tag, e))
 }

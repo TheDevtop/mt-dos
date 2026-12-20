@@ -1,9 +1,0 @@
-[package]
-name = "doskrnl-hal-plat-vm"
-version = "0.1.0"
-edition.workspace = true
-
-[dependencies]
-base-abi = { path = "../../../../base/abi" }
-base-bootabi = { path = "../../../../base/bootabi" }
-doskrnl-hal-core = { path = "../../../../doskrnl/hal/core" }

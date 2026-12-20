@@ -12,7 +12,7 @@ it allocates, builds page tables, and switches CPU state to enter the kernel.
 - `fs.rs`: file-protocol calls.
 - `memmap.rs`: reading descriptors at `desc_size` stride.
 - `handoff.rs`: page-table entry reads and writes in the pool.
-- `arch/*.rs`: serial I/O, the `mtdos_enter` trampoline, cache cleaning.
+- `arch/*.rs`: serial I/O, the `mtos_enter` trampoline, cache cleaning.
 
 ## Invariants
 

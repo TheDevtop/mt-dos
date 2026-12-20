@@ -16,7 +16,7 @@ mod virtio;
 use alloc::collections::BTreeMap;
 use alloc::format;
 
-use base_abi::{DOS_ERR_ACCESS, DOS_ERR_INVALID_ARG, DOS_ERR_NOT_FOUND, DOS_ERR_UNSUPPORTED, DosStatus};
+use base_abi::{MTOS_ERR_ACCESS, MTOS_ERR_INVALID_ARG, MTOS_ERR_NOT_FOUND, MTOS_ERR_UNSUPPORTED, MtStatus};
 use base_proto::{
     OREAD, PROTO_VERSION, QID_DIR, QID_FILE, Qid, ReqCtx, STAT_READ, STAT_WRITE, Server, Stat, WalkResult, dir_read,
 };
@@ -34,8 +34,8 @@ struct Blk0 {
 }
 
 impl Blk0 {
-    fn get(&self, fid: u32) -> Result<bool, DosStatus> {
-        self.fids.get(&fid).copied().ok_or(DOS_ERR_NOT_FOUND)
+    fn get(&self, fid: u32) -> Result<bool, MtStatus> {
+        self.fids.get(&fid).copied().ok_or(MTOS_ERR_NOT_FOUND)
     }
 
     fn size(&self) -> u64 {
@@ -53,9 +53,9 @@ impl Blk0 {
     }
 
     // The sector at offset and how many bytes of len fit before the end.
-    fn span(&self, offset: u64, len: usize) -> Result<(u64, usize), DosStatus> {
+    fn span(&self, offset: u64, len: usize) -> Result<(u64, usize), MtStatus> {
         if offset % SECTOR as u64 != 0 || len < SECTOR {
-            return Err(DOS_ERR_INVALID_ARG);
+            return Err(MTOS_ERR_INVALID_ARG);
         }
         let left = self.size().saturating_sub(offset);
         Ok((offset / SECTOR as u64, (len as u64).min(left) as usize / SECTOR * SECTOR))
@@ -66,9 +66,9 @@ impl Driver for Blk0 {
     const NAME: &'static str = "sys-virtio-blk";
 
     // cfg: transport=auto or transport=pci; MMIO comes with aarch64.
-    fn init(host: Host, cfg: &[u8]) -> Result<Blk0, DosStatus> {
+    fn init(host: Host, cfg: &[u8]) -> Result<Blk0, MtStatus> {
         if !matches!(cfg, b"" | b"transport=auto" | b"transport=pci") {
-            return Err(DOS_ERR_UNSUPPORTED);
+            return Err(MTOS_ERR_UNSUPPORTED);
         }
         let dev = Blk::open(host)?;
         host.publish("blk0")?;
@@ -78,17 +78,17 @@ impl Driver for Blk0 {
 }
 
 impl Server for Blk0 {
-    fn version(&mut self, _: ReqCtx, msize: u32, v: &str) -> Result<(u32, &str), DosStatus> {
+    fn version(&mut self, _: ReqCtx, msize: u32, v: &str) -> Result<(u32, &str), MtStatus> {
         Ok((msize, if v == PROTO_VERSION { PROTO_VERSION } else { "unknown" }))
     }
-    fn attach(&mut self, _: ReqCtx, fid: u32, _: &[u8]) -> Result<Qid, DosStatus> {
+    fn attach(&mut self, _: ReqCtx, fid: u32, _: &[u8]) -> Result<Qid, MtStatus> {
         self.fids.insert(fid, false);
         Ok(ROOT)
     }
-    fn flush(&mut self, _: ReqCtx, _: u16) -> Result<(), DosStatus> {
+    fn flush(&mut self, _: ReqCtx, _: u16) -> Result<(), MtStatus> {
         Ok(())
     }
-    fn walk(&mut self, _: ReqCtx, fid: u32, new_fid: u32, wnames: &[&str]) -> Result<WalkResult, DosStatus> {
+    fn walk(&mut self, _: ReqCtx, fid: u32, new_fid: u32, wnames: &[&str]) -> Result<WalkResult, MtStatus> {
         let mut data = self.get(fid)?;
         let mut w = WalkResult::default();
         for n in wnames {
@@ -104,17 +104,17 @@ impl Server for Blk0 {
         }
         Ok(w)
     }
-    fn open(&mut self, _: ReqCtx, fid: u32, mode: u8) -> Result<(Qid, u32), DosStatus> {
+    fn open(&mut self, _: ReqCtx, fid: u32, mode: u8) -> Result<(Qid, u32), MtStatus> {
         let data = self.get(fid)?;
         if mode & 3 != OREAD && (!data || self.dev.ro) {
-            return Err(DOS_ERR_ACCESS);
+            return Err(MTOS_ERR_ACCESS);
         }
         Ok((if data { DATA } else { ROOT }, 0))
     }
-    fn create(&mut self, _: ReqCtx, _: u32, _: &str, _: u8, _: u8) -> Result<(Qid, u32), DosStatus> {
-        Err(DOS_ERR_ACCESS)
+    fn create(&mut self, _: ReqCtx, _: u32, _: &str, _: u8, _: u8) -> Result<(Qid, u32), MtStatus> {
+        Err(MTOS_ERR_ACCESS)
     }
-    fn read(&mut self, _: ReqCtx, fid: u32, offset: u64, out: &mut [u8]) -> Result<usize, DosStatus> {
+    fn read(&mut self, _: ReqCtx, fid: u32, offset: u64, out: &mut [u8]) -> Result<usize, MtStatus> {
         if !self.get(fid)? {
             return dir_read(&[self.entry(true)], offset, out);
         }
@@ -126,12 +126,12 @@ impl Server for Blk0 {
         }
         Ok(len)
     }
-    fn write(&mut self, _: ReqCtx, fid: u32, offset: u64, data: &[u8]) -> Result<usize, DosStatus> {
+    fn write(&mut self, _: ReqCtx, fid: u32, offset: u64, data: &[u8]) -> Result<usize, MtStatus> {
         if !self.get(fid)? || self.dev.ro {
-            return Err(DOS_ERR_ACCESS);
+            return Err(MTOS_ERR_ACCESS);
         }
         if data.len() % SECTOR != 0 {
-            return Err(DOS_ERR_INVALID_ARG);
+            return Err(MTOS_ERR_INVALID_ARG);
         }
         let (mut sector, len) = self.span(offset, data.len())?;
         for d in data[..len].chunks(CHUNK) {
@@ -141,19 +141,19 @@ impl Server for Blk0 {
         }
         Ok(len)
     }
-    fn stat(&mut self, _: ReqCtx, fid: u32, out: &mut Stat) -> Result<(), DosStatus> {
+    fn stat(&mut self, _: ReqCtx, fid: u32, out: &mut Stat) -> Result<(), MtStatus> {
         *out = self.entry(self.get(fid)?);
         Ok(())
     }
-    fn wstat(&mut self, _: ReqCtx, _: u32, _: &Stat) -> Result<(), DosStatus> {
-        Err(DOS_ERR_ACCESS)
+    fn wstat(&mut self, _: ReqCtx, _: u32, _: &Stat) -> Result<(), MtStatus> {
+        Err(MTOS_ERR_ACCESS)
     }
-    fn remove(&mut self, _: ReqCtx, fid: u32) -> Result<(), DosStatus> {
+    fn remove(&mut self, _: ReqCtx, fid: u32) -> Result<(), MtStatus> {
         self.fids.remove(&fid);
-        Err(DOS_ERR_ACCESS)
+        Err(MTOS_ERR_ACCESS)
     }
-    fn clunk(&mut self, _: ReqCtx, fid: u32) -> Result<(), DosStatus> {
-        self.fids.remove(&fid).map(|_| ()).ok_or(DOS_ERR_NOT_FOUND)
+    fn clunk(&mut self, _: ReqCtx, fid: u32) -> Result<(), MtStatus> {
+        self.fids.remove(&fid).map(|_| ()).ok_or(MTOS_ERR_NOT_FOUND)
     }
 }
 

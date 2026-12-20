@@ -15,7 +15,7 @@ extern crate alloc;
 use alloc::collections::{BTreeMap, VecDeque};
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
-use base_abi::{DOS_ERR_ACCESS, DOS_ERR_NOT_FOUND, DOS_ERR_TIMEOUT, DOS_ERR_WOULD_BLOCK, DosStatus};
+use base_abi::{MTOS_ERR_ACCESS, MTOS_ERR_NOT_FOUND, MTOS_ERR_TIMEOUT, MTOS_ERR_WOULD_BLOCK, MtStatus};
 use base_proto::{OREAD, PROTO_VERSION, QID_DIR, QID_FILE, Qid, ReqCtx, STAT_READ, Server, Stat, WalkResult, dir_read};
 use sdk_kdrv::{Driver, Host, export_kdrv};
 
@@ -126,8 +126,8 @@ impl Kbd {
         }
     }
 
-    fn get(&self, fid: u32) -> Result<bool, DosStatus> {
-        self.fids.get(&fid).copied().ok_or(DOS_ERR_NOT_FOUND)
+    fn get(&self, fid: u32) -> Result<bool, MtStatus> {
+        self.fids.get(&fid).copied().ok_or(MTOS_ERR_NOT_FOUND)
     }
 
     fn entry(data: bool) -> Stat {
@@ -140,26 +140,26 @@ impl Kbd {
     }
 }
 
-fn wait(h: &Host, bit: u8, set: bool) -> Result<(), DosStatus> {
+fn wait(h: &Host, bit: u8, set: bool) -> Result<(), MtStatus> {
     for _ in 0..100_000 {
         if (h.port_read_u8(STATUS)? & bit != 0) == set {
             return Ok(());
         }
     }
-    Err(DOS_ERR_TIMEOUT)
+    Err(MTOS_ERR_TIMEOUT)
 }
 
-fn command(h: &Host, port: u16, b: u8) -> Result<(), DosStatus> {
+fn command(h: &Host, port: u16, b: u8) -> Result<(), MtStatus> {
     wait(h, IN_FULL, false)?;
     h.port_write_u8(port, b)
 }
 
 // Turns on the keyboard's interrupt and scancode translation, with its
 // clock running, and has it scan.
-fn setup(h: &Host) -> Result<(), DosStatus> {
+fn setup(h: &Host) -> Result<(), MtStatus> {
     // No controller: the bus floats.
     if h.port_read_u8(STATUS)? == 0xFF {
-        return Err(DOS_ERR_NOT_FOUND);
+        return Err(MTOS_ERR_NOT_FOUND);
     }
     for _ in 0..16 {
         if h.port_read_u8(STATUS)? & OUT_FULL == 0 {
@@ -178,7 +178,7 @@ fn setup(h: &Host) -> Result<(), DosStatus> {
 impl Driver for Kbd {
     const NAME: &'static str = "sys-ps2kbd";
 
-    fn init(host: Host, _: &[u8]) -> Result<Kbd, DosStatus> {
+    fn init(host: Host, _: &[u8]) -> Result<Kbd, MtStatus> {
         setup(&host)?;
         host.register_irq(1, isr)?;
         // A byte that came while IRQ 1 was masked keeps the line up, and
@@ -195,17 +195,17 @@ impl Driver for Kbd {
 }
 
 impl Server for Kbd {
-    fn version(&mut self, _: ReqCtx, msize: u32, v: &str) -> Result<(u32, &str), DosStatus> {
+    fn version(&mut self, _: ReqCtx, msize: u32, v: &str) -> Result<(u32, &str), MtStatus> {
         Ok((msize, if v == PROTO_VERSION { PROTO_VERSION } else { "unknown" }))
     }
-    fn attach(&mut self, _: ReqCtx, fid: u32, _: &[u8]) -> Result<Qid, DosStatus> {
+    fn attach(&mut self, _: ReqCtx, fid: u32, _: &[u8]) -> Result<Qid, MtStatus> {
         self.fids.insert(fid, false);
         Ok(ROOT)
     }
-    fn flush(&mut self, _: ReqCtx, _: u16) -> Result<(), DosStatus> {
+    fn flush(&mut self, _: ReqCtx, _: u16) -> Result<(), MtStatus> {
         Ok(())
     }
-    fn walk(&mut self, _: ReqCtx, fid: u32, new_fid: u32, wnames: &[&str]) -> Result<WalkResult, DosStatus> {
+    fn walk(&mut self, _: ReqCtx, fid: u32, new_fid: u32, wnames: &[&str]) -> Result<WalkResult, MtStatus> {
         let mut data = self.get(fid)?;
         let mut w = WalkResult::default();
         for n in wnames {
@@ -221,25 +221,25 @@ impl Server for Kbd {
         }
         Ok(w)
     }
-    fn open(&mut self, _: ReqCtx, fid: u32, mode: u8) -> Result<(Qid, u32), DosStatus> {
+    fn open(&mut self, _: ReqCtx, fid: u32, mode: u8) -> Result<(Qid, u32), MtStatus> {
         let data = self.get(fid)?;
         if mode & 3 != OREAD {
-            return Err(DOS_ERR_ACCESS);
+            return Err(MTOS_ERR_ACCESS);
         }
         Ok((if data { FILE } else { ROOT }, 0))
     }
-    fn create(&mut self, _: ReqCtx, _: u32, _: &str, _: u8, _: u8) -> Result<(Qid, u32), DosStatus> {
-        Err(DOS_ERR_ACCESS)
+    fn create(&mut self, _: ReqCtx, _: u32, _: &str, _: u8, _: u8) -> Result<(Qid, u32), MtStatus> {
+        Err(MTOS_ERR_ACCESS)
     }
     // Parked by the sdk while there is no text; the isr's wake serves it
     // again.
-    fn read(&mut self, _: ReqCtx, fid: u32, offset: u64, out: &mut [u8]) -> Result<usize, DosStatus> {
+    fn read(&mut self, _: ReqCtx, fid: u32, offset: u64, out: &mut [u8]) -> Result<usize, MtStatus> {
         if !self.get(fid)? {
             return dir_read(&[Kbd::entry(true)], offset, out);
         }
         self.translate();
         if self.text.is_empty() {
-            return Err(DOS_ERR_WOULD_BLOCK);
+            return Err(MTOS_ERR_WOULD_BLOCK);
         }
         let n = out.len().min(self.text.len());
         for (o, b) in out.iter_mut().zip(self.text.drain(..n)) {
@@ -247,22 +247,22 @@ impl Server for Kbd {
         }
         Ok(n)
     }
-    fn write(&mut self, _: ReqCtx, _: u32, _: u64, _: &[u8]) -> Result<usize, DosStatus> {
-        Err(DOS_ERR_ACCESS)
+    fn write(&mut self, _: ReqCtx, _: u32, _: u64, _: &[u8]) -> Result<usize, MtStatus> {
+        Err(MTOS_ERR_ACCESS)
     }
-    fn stat(&mut self, _: ReqCtx, fid: u32, out: &mut Stat) -> Result<(), DosStatus> {
+    fn stat(&mut self, _: ReqCtx, fid: u32, out: &mut Stat) -> Result<(), MtStatus> {
         *out = Kbd::entry(self.get(fid)?);
         Ok(())
     }
-    fn wstat(&mut self, _: ReqCtx, _: u32, _: &Stat) -> Result<(), DosStatus> {
-        Err(DOS_ERR_ACCESS)
+    fn wstat(&mut self, _: ReqCtx, _: u32, _: &Stat) -> Result<(), MtStatus> {
+        Err(MTOS_ERR_ACCESS)
     }
-    fn remove(&mut self, _: ReqCtx, fid: u32) -> Result<(), DosStatus> {
+    fn remove(&mut self, _: ReqCtx, fid: u32) -> Result<(), MtStatus> {
         self.fids.remove(&fid);
-        Err(DOS_ERR_ACCESS)
+        Err(MTOS_ERR_ACCESS)
     }
-    fn clunk(&mut self, _: ReqCtx, fid: u32) -> Result<(), DosStatus> {
-        self.fids.remove(&fid).map(|_| ()).ok_or(DOS_ERR_NOT_FOUND)
+    fn clunk(&mut self, _: ReqCtx, fid: u32) -> Result<(), MtStatus> {
+        self.fids.remove(&fid).map(|_| ()).ok_or(MTOS_ERR_NOT_FOUND)
     }
 }
 

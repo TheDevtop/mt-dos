@@ -187,11 +187,11 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         // only the loader draws to it until the kernel starts.
         log.vid = unsafe { Console::new(f.phys_base as *mut u8, f) }.ok();
     }
-    let _ = writeln!(log, "MT-DOS loader");
+    let _ = writeln!(log, "MTOS loader");
 
-    let kfile = fs::read(&mem, image, "\\DOS\\doskrnl.exe").unwrap_or_else(|e| fail(&mut log, "read doskrnl.exe", e));
-    let kernel = loader::load(&mem, kfile.slice()).unwrap_or_else(|e| fail(&mut log, "load doskrnl.exe", e));
-    let bnd = fs::read(&mem, image, "\\DOS\\boot.bnd").unwrap_or_else(|e| fail(&mut log, "read boot.bnd", e));
+    let kfile = fs::read(&mem, image, "\\MTOS\\mtoskrnl.exe").unwrap_or_else(|e| fail(&mut log, "read mtoskrnl.exe", e));
+    let kernel = loader::load(&mem, kfile.slice()).unwrap_or_else(|e| fail(&mut log, "load mtoskrnl.exe", e));
+    let bnd = fs::read(&mem, image, "\\MTOS\\boot.bnd").unwrap_or_else(|e| fail(&mut log, "read boot.bnd", e));
     let nbnd = match Bundle::parse(bnd.slice()) {
         Ok(b) => b.len(),
         Err(e) => fail(&mut log, "check boot.bnd", ("invalid MTDB bundle", e as u64)),
@@ -213,7 +213,7 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     let pool_pages = 64 + 4 * map.len() as u64 + (map.ram_bytes() >> 29);
     let pool = mem.alloc(pool_pages * PAGE).unwrap_or_else(|e| fail(&mut log, step, e));
 
-    let _ = writeln!(log, "MT-DOS boot ok");
+    let _ = writeln!(log, "MTOS boot ok");
     map.exit(&mem, image).unwrap_or_else(|e| fail(&mut log, "exit boot services", e));
 
     // Boot services are gone: no more UEFI calls from here on.

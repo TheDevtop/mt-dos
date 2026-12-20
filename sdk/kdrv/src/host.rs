@@ -7,7 +7,7 @@
 use core::ffi::c_void;
 use core::ptr;
 
-use base_abi::{DOS_OK, DosStatus};
+use base_abi::{MTOS_OK, MtStatus};
 use base_kabi::{ByteSlice, HostApi, PciAddr};
 
 /// The kernel, as given to mt_driver_entry. It stays valid while the
@@ -21,8 +21,8 @@ unsafe impl Send for Host {}
 // SAFETY: as for Send.
 unsafe impl Sync for Host {}
 
-fn ok(r: u32) -> Result<(), DosStatus> {
-    if r == DOS_OK { Ok(()) } else { Err(r) }
+fn ok(r: u32) -> Result<(), MtStatus> {
+    if r == MTOS_OK { Ok(()) } else { Err(r) }
 }
 
 fn bytes(b: &[u8]) -> ByteSlice {
@@ -34,80 +34,80 @@ impl Host {
         (self.0.log)(self.0.host_ctx, 0, bytes(text.as_bytes()));
     }
 
-    pub fn map_mmio(&self, phys: u64, len: usize) -> Result<*mut u8, DosStatus> {
+    pub fn map_mmio(&self, phys: u64, len: usize) -> Result<*mut u8, MtStatus> {
         let mut va = ptr::null_mut();
         ok((self.0.map_mmio)(self.0.host_ctx, phys, len, &mut va))?;
         Ok(va)
     }
 
-    pub fn unmap_mmio(&self, va: *mut u8, len: usize) -> Result<(), DosStatus> {
+    pub fn unmap_mmio(&self, va: *mut u8, len: usize) -> Result<(), MtStatus> {
         ok((self.0.unmap_mmio)(self.0.host_ctx, va, len))
     }
 
     /// len bytes of zeroed, physically contiguous memory: (phys, va).
-    pub fn alloc_dma(&self, len: usize, align: usize, max_phys: u64) -> Result<(u64, *mut u8), DosStatus> {
+    pub fn alloc_dma(&self, len: usize, align: usize, max_phys: u64) -> Result<(u64, *mut u8), MtStatus> {
         let (mut pa, mut va) = (0, ptr::null_mut());
         ok((self.0.alloc_dma)(self.0.host_ctx, len, align, max_phys, &mut pa, &mut va))?;
         Ok((pa, va))
     }
 
-    pub fn dealloc_dma(&self, phys: u64, va: *mut u8, len: usize) -> Result<(), DosStatus> {
+    pub fn dealloc_dma(&self, phys: u64, va: *mut u8, len: usize) -> Result<(), MtStatus> {
         ok((self.0.dealloc_dma)(self.0.host_ctx, phys, va, len))
     }
 
-    pub fn dma_sync(&self, va: *mut u8, len: usize, to_device: bool) -> Result<(), DosStatus> {
+    pub fn dma_sync(&self, va: *mut u8, len: usize, to_device: bool) -> Result<(), MtStatus> {
         ok((self.0.dma_sync)(self.0.host_ctx, va, len, to_device))
     }
 
-    /// Only ports given to DosLoadDriver; amd64 only.
-    pub fn port_read_u8(&self, port: u16) -> Result<u8, DosStatus> {
+    /// Only ports given to MtLoadDriver; amd64 only.
+    pub fn port_read_u8(&self, port: u16) -> Result<u8, MtStatus> {
         let mut v = 0;
         ok((self.0.port_read_u8)(self.0.host_ctx, port, &mut v))?;
         Ok(v)
     }
 
-    pub fn port_write_u8(&self, port: u16, val: u8) -> Result<(), DosStatus> {
+    pub fn port_write_u8(&self, port: u16, val: u8) -> Result<(), MtStatus> {
         ok((self.0.port_write_u8)(self.0.host_ctx, port, val))
     }
 
     /// The index'th PCI function whose class code matches class under mask.
-    pub fn pci_find(&self, class: u32, mask: u32, index: u32) -> Result<PciAddr, DosStatus> {
+    pub fn pci_find(&self, class: u32, mask: u32, index: u32) -> Result<PciAddr, MtStatus> {
         let mut a = PciAddr { seg: 0, bus: 0, dev: 0, func: 0 };
         ok((self.0.pci_find)(self.0.host_ctx, class, mask, index, &mut a))?;
         Ok(a)
     }
 
-    pub fn pci_read_cfg(&self, addr: PciAddr, offset: u16, width: u8) -> Result<u32, DosStatus> {
+    pub fn pci_read_cfg(&self, addr: PciAddr, offset: u16, width: u8) -> Result<u32, MtStatus> {
         let mut v = 0;
         ok((self.0.pci_read_cfg)(self.0.host_ctx, addr, offset, width, &mut v))?;
         Ok(v)
     }
 
-    pub fn pci_write_cfg(&self, addr: PciAddr, offset: u16, width: u8, val: u32) -> Result<(), DosStatus> {
+    pub fn pci_write_cfg(&self, addr: PciAddr, offset: u16, width: u8, val: u32) -> Result<(), MtStatus> {
         ok((self.0.pci_write_cfg)(self.0.host_ctx, addr, offset, width, val))
     }
 
     /// Lists the driver's endpoint as \srv\<name>; returns its channel.
-    pub fn publish(&self, name: &str) -> Result<u64, DosStatus> {
+    pub fn publish(&self, name: &str) -> Result<u64, MtStatus> {
         let mut chan = 0;
         ok((self.0.publish_endpoint)(self.0.host_ctx, bytes(name.as_bytes()), &mut chan))?;
         Ok(chan)
     }
 
     /// Answers request tag on one of the driver's own channels.
-    pub fn reply(&self, chan: u64, tag: u16, msg: &[u8]) -> Result<(), DosStatus> {
+    pub fn reply(&self, chan: u64, tag: u16, msg: &[u8]) -> Result<(), MtStatus> {
         ok((self.0.reply_msg)(self.0.host_ctx, chan, tag, bytes(msg)))
     }
 
     /// The channel behind \srv\<name>, to send requests on.
-    pub fn open(&self, name: &str) -> Result<u64, DosStatus> {
+    pub fn open(&self, name: &str) -> Result<u64, MtStatus> {
         let mut chan = 0;
         ok((self.0.open_channel)(self.0.host_ctx, bytes(name.as_bytes()), &mut chan))?;
         Ok(chan)
     }
 
     /// Sends a whole request with the driver's own fids and tag.
-    pub fn send(&self, chan: u64, tag: u16, msg: &[u8]) -> Result<(), DosStatus> {
+    pub fn send(&self, chan: u64, tag: u16, msg: &[u8]) -> Result<(), MtStatus> {
         ok((self.0.send_msg)(self.0.host_ctx, chan, tag, bytes(msg)))
     }
 
@@ -129,7 +129,7 @@ impl Host {
     /// Runs isr at Device on every interrupt of ISA irq; when it returns
     /// true the driver's parked requests are served again soon, at
     /// Passive. isr may touch only lock-free state.
-    pub fn register_irq(&self, irq: u32, isr: fn() -> bool) -> Result<(), DosStatus> {
+    pub fn register_irq(&self, irq: u32, isr: fn() -> bool) -> Result<(), MtStatus> {
         ok((self.0.register_irq)(self.0.host_ctx, irq, isr_tramp, dpc_tramp, isr as *mut c_void))
     }
 

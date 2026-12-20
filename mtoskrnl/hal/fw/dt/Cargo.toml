@@ -1,0 +1,9 @@
+[package]
+name = "mtoskrnl-hal-fw-dt"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+base-abi = { path = "../../../../base/abi" }
+base-bootabi = { path = "../../../../base/bootabi" }
+base-rtl = { path = "../../../../base/rtl" }

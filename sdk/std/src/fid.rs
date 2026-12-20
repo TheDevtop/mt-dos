@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use base_abi::{DOS_ERR_BUFFER_TOO_SMALL, DOS_ERR_IO, DOS_INVALID_FID, DosQid, DosStatus};
+use base_abi::{MTOS_ERR_BUFFER_TOO_SMALL, MTOS_ERR_IO, MTOS_INVALID_FID, MtQid, MtStatus};
 
 use crate::ffi::{self, buf, buf_mut, ok, str};
 
@@ -19,50 +19,50 @@ pub const OAPPEND: u8 = 0x20;
 pub const QID_FILE: u8 = 0x00;
 pub const QID_DIR: u8 = 0x80;
 
-const NO_QID: DosQid = DosQid { kind: 0, _pad: [0; 3], version: 0, path: 0 };
+const NO_QID: MtQid = MtQid { kind: 0, _pad: [0; 3], version: 0, path: 0 };
 
 /// A fid of this process, clunked when dropped.
 pub struct Fid {
     fid: u32,
-    qid: DosQid,
+    qid: MtQid,
 }
 
 impl Drop for Fid {
     fn drop(&mut self) {
-        let _ = ffi::DosClunk(self.fid);
+        let _ = ffi::MtClunk(self.fid);
     }
 }
 
 /// path, walked but not opened.
-pub fn walk(path: &str) -> Result<Fid, DosStatus> {
-    let mut f = Fid { fid: DOS_INVALID_FID, qid: NO_QID };
+pub fn walk(path: &str) -> Result<Fid, MtStatus> {
+    let mut f = Fid { fid: MTOS_INVALID_FID, qid: NO_QID };
     // SAFETY: path, fid and qid are live for the call.
-    ok(unsafe { ffi::DosWalk(str(path), 0, &mut f.fid, &mut f.qid) })?;
+    ok(unsafe { ffi::MtWalk(str(path), 0, &mut f.fid, &mut f.qid) })?;
     Ok(f)
 }
 
 /// path, opened with mode.
-pub fn open(path: &str, mode: u8) -> Result<Fid, DosStatus> {
+pub fn open(path: &str, mode: u8) -> Result<Fid, MtStatus> {
     let f = walk(path)?;
     f.open(mode)?;
     Ok(f)
 }
 
-/// DosPipe: the two ends of a new stream pipe.
-pub fn pipe() -> Result<(Fid, Fid), DosStatus> {
-    let (mut a, mut b) = (DOS_INVALID_FID, DOS_INVALID_FID);
+/// MtPipe: the two ends of a new stream pipe.
+pub fn pipe() -> Result<(Fid, Fid), MtStatus> {
+    let (mut a, mut b) = (MTOS_INVALID_FID, MTOS_INVALID_FID);
     // SAFETY: a and b are live for the call.
-    ok(unsafe { ffi::DosPipe(&mut a, &mut b, base_abi::DOS_PIPE_STREAM) })?;
+    ok(unsafe { ffi::MtPipe(&mut a, &mut b, base_abi::MTOS_PIPE_STREAM) })?;
     Ok((Fid { fid: a, qid: NO_QID }, Fid { fid: b, qid: NO_QID }))
 }
 
 impl Fid {
-    /// The fid number, as DosStartupInfo and Process::spawn take it.
+    /// The fid number, as MtStartupInfo and Process::spawn take it.
     pub fn raw(&self) -> u32 {
         self.fid
     }
 
-    pub fn qid(&self) -> DosQid {
+    pub fn qid(&self) -> MtQid {
         self.qid
     }
 
@@ -71,45 +71,45 @@ impl Fid {
     }
 
     /// Opens a walked fid; returns its iounit.
-    pub fn open(&self, mode: u8) -> Result<u32, DosStatus> {
+    pub fn open(&self, mode: u8) -> Result<u32, MtStatus> {
         let mut iounit = 0;
         // SAFETY: iounit is live for the call.
-        ok(unsafe { ffi::DosOpen(self.fid, mode, &mut iounit) })?;
+        ok(unsafe { ffi::MtOpen(self.fid, mode, &mut iounit) })?;
         Ok(iounit)
     }
 
     /// Creates name in this directory, open with mode; kind is QID_FILE
     /// or QID_DIR.
-    pub fn create(&self, name: &str, mode: u8, kind: u8) -> Result<Fid, DosStatus> {
-        let mut f = Fid { fid: DOS_INVALID_FID, qid: NO_QID };
+    pub fn create(&self, name: &str, mode: u8, kind: u8) -> Result<Fid, MtStatus> {
+        let mut f = Fid { fid: MTOS_INVALID_FID, qid: NO_QID };
         let mut iounit = 0;
         // SAFETY: name and the outputs are live for the call.
-        ok(unsafe { ffi::DosCreate(self.fid, str(name), mode, kind, &mut f.fid, &mut f.qid, &mut iounit) })?;
+        ok(unsafe { ffi::MtCreate(self.fid, str(name), mode, kind, &mut f.fid, &mut f.qid, &mut iounit) })?;
         Ok(f)
     }
 
     /// Up to buf.len() bytes at offset; 0 at the end.
-    pub fn read(&self, offset: u64, buf: &mut [u8]) -> Result<usize, DosStatus> {
+    pub fn read(&self, offset: u64, buf: &mut [u8]) -> Result<usize, MtStatus> {
         let mut n = 0;
         // SAFETY: buf and n are live for the call.
-        ok(unsafe { ffi::DosRead(self.fid, offset, buf_mut(buf), &mut n) })?;
+        ok(unsafe { ffi::MtRead(self.fid, offset, buf_mut(buf), &mut n) })?;
         Ok(n)
     }
 
-    pub fn write(&self, offset: u64, data: &[u8]) -> Result<usize, DosStatus> {
+    pub fn write(&self, offset: u64, data: &[u8]) -> Result<usize, MtStatus> {
         let mut n = 0;
         // SAFETY: data and n are live for the call.
-        ok(unsafe { ffi::DosWrite(self.fid, offset, buf(data), &mut n) })?;
+        ok(unsafe { ffi::MtWrite(self.fid, offset, buf(data), &mut n) })?;
         Ok(n)
     }
 
     /// Writes all of data from offset, however many writes it takes.
-    pub fn write_all(&self, offset: u64, data: &[u8]) -> Result<(), DosStatus> {
+    pub fn write_all(&self, offset: u64, data: &[u8]) -> Result<(), MtStatus> {
         write_all(self.fid, offset, data)
     }
 
     /// Everything from offset 0 to the end.
-    pub fn read_to_end(&self) -> Result<Vec<u8>, DosStatus> {
+    pub fn read_to_end(&self) -> Result<Vec<u8>, MtStatus> {
         let mut v = Vec::new();
         let mut b = [0u8; 4096];
         loop {
@@ -122,48 +122,48 @@ impl Fid {
     }
 
     /// The stat, as base-proto encodes it.
-    pub fn stat(&self) -> Result<Vec<u8>, DosStatus> {
+    pub fn stat(&self) -> Result<Vec<u8>, MtStatus> {
         let mut v = vec![0u8; 128];
         loop {
             let mut n = 0;
             // SAFETY: v and n are live for the call.
-            match ok(unsafe { ffi::DosStat(self.fid, buf_mut(&mut v), &mut n) }) {
+            match ok(unsafe { ffi::MtStat(self.fid, buf_mut(&mut v), &mut n) }) {
                 Ok(()) => {
                     v.truncate(n);
                     return Ok(v);
                 }
-                Err(DOS_ERR_BUFFER_TOO_SMALL) => v.resize(n, 0),
+                Err(MTOS_ERR_BUFFER_TOO_SMALL) => v.resize(n, 0),
                 Err(e) => return Err(e),
             }
         }
     }
 
     /// stat, as base-proto encodes it.
-    pub fn wstat(&self, stat: &[u8]) -> Result<(), DosStatus> {
+    pub fn wstat(&self, stat: &[u8]) -> Result<(), MtStatus> {
         // SAFETY: stat is live for the call.
-        ok(unsafe { ffi::DosWstat(self.fid, buf(stat)) })
+        ok(unsafe { ffi::MtWstat(self.fid, buf(stat)) })
     }
 
     /// Removes the file; the fid is gone either way.
-    pub fn remove(self) -> Result<(), DosStatus> {
-        let r = ok(ffi::DosRemove(self.fid));
+    pub fn remove(self) -> Result<(), MtStatus> {
+        let r = ok(ffi::MtRemove(self.fid));
         core::mem::forget(self);
         r
     }
 
-    pub fn shutdown(&self, how: u32) -> Result<(), DosStatus> {
-        ok(ffi::DosShutdown(self.fid, how))
+    pub fn shutdown(&self, how: u32) -> Result<(), MtStatus> {
+        ok(ffi::MtShutdown(self.fid, how))
     }
 }
 
 /// Writes all of data to fid from offset.
-pub(crate) fn write_all(fid: u32, mut offset: u64, mut data: &[u8]) -> Result<(), DosStatus> {
+pub(crate) fn write_all(fid: u32, mut offset: u64, mut data: &[u8]) -> Result<(), MtStatus> {
     while !data.is_empty() {
         let mut n = 0;
         // SAFETY: data and n are live for the call.
-        ok(unsafe { ffi::DosWrite(fid, offset, buf(data), &mut n) })?;
+        ok(unsafe { ffi::MtWrite(fid, offset, buf(data), &mut n) })?;
         if n == 0 {
-            return Err(DOS_ERR_IO);
+            return Err(MTOS_ERR_IO);
         }
         data = &data[n..];
         offset += n as u64;
@@ -171,42 +171,42 @@ pub(crate) fn write_all(fid: u32, mut offset: u64, mut data: &[u8]) -> Result<()
     Ok(())
 }
 
-pub fn set_cwd(path: &str) -> Result<(), DosStatus> {
+pub fn set_cwd(path: &str) -> Result<(), MtStatus> {
     // SAFETY: path is live for the call.
-    ok(unsafe { ffi::DosSetCwd(str(path)) })
+    ok(unsafe { ffi::MtSetCwd(str(path)) })
 }
 
-pub fn cwd() -> Result<String, DosStatus> {
+pub fn cwd() -> Result<String, MtStatus> {
     let mut v = vec![0u8; 256];
     loop {
         let mut n = 0;
         // SAFETY: v and n are live for the call.
-        match ok(unsafe { ffi::DosGetCwd(buf_mut(&mut v), &mut n) }) {
+        match ok(unsafe { ffi::MtGetCwd(buf_mut(&mut v), &mut n) }) {
             Ok(()) => {
                 v.truncate(n);
-                return String::from_utf8(v).map_err(|_| DOS_ERR_IO);
+                return String::from_utf8(v).map_err(|_| MTOS_ERR_IO);
             }
-            Err(DOS_ERR_BUFFER_TOO_SMALL) => v.resize(n, 0),
+            Err(MTOS_ERR_BUFFER_TOO_SMALL) => v.resize(n, 0),
             Err(e) => return Err(e),
         }
     }
 }
 
-/// DosBind: mode is DOS_BIND_REPLACE, _BEFORE or _AFTER, with
-/// DOS_BIND_CREATE or not.
-pub fn bind(src: &str, dst: &str, mode: u32) -> Result<(), DosStatus> {
+/// MtBind: mode is MTOS_BIND_REPLACE, _BEFORE or _AFTER, with
+/// MTOS_BIND_CREATE or not.
+pub fn bind(src: &str, dst: &str, mode: u32) -> Result<(), MtStatus> {
     // SAFETY: src and dst are live for the call.
-    ok(unsafe { ffi::DosBind(str(src), str(dst), mode) })
+    ok(unsafe { ffi::MtBind(str(src), str(dst), mode) })
 }
 
-/// DosMount: mounts the \srv\ entry server is open on at dst.
-pub fn mount(server: &Fid, dst: &str, mode: u32, attach_args: &[u8]) -> Result<(), DosStatus> {
+/// MtMount: mounts the \srv\ entry server is open on at dst.
+pub fn mount(server: &Fid, dst: &str, mode: u32, attach_args: &[u8]) -> Result<(), MtStatus> {
     // SAFETY: dst and attach_args are live for the call.
-    ok(unsafe { ffi::DosMount(server.fid, str(dst), mode, buf(attach_args)) })
+    ok(unsafe { ffi::MtMount(server.fid, str(dst), mode, buf(attach_args)) })
 }
 
-/// DosPostSrv: \srv\name, served through the pipe end server_end.
-pub fn post_srv(name: &str, server_end: &Fid) -> Result<(), DosStatus> {
+/// MtPostSrv: \srv\name, served through the pipe end server_end.
+pub fn post_srv(name: &str, server_end: &Fid) -> Result<(), MtStatus> {
     // SAFETY: name is live for the call.
-    ok(unsafe { ffi::DosPostSrv(str(name), server_end.fid) })
+    ok(unsafe { ffi::MtPostSrv(str(name), server_end.fid) })
 }

@@ -22,8 +22,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use base_abi::{
-    DOS_ERR_ACCESS, DOS_ERR_BUSY, DOS_ERR_EXISTS, DOS_ERR_INVALID_ARG, DOS_ERR_IS_DIR, DOS_ERR_NO_MEM, DOS_ERR_NOT_DIR,
-    DOS_ERR_NOT_FOUND, DOS_ERR_UNSUPPORTED, DosStatus,
+    MTOS_ERR_ACCESS, MTOS_ERR_BUSY, MTOS_ERR_EXISTS, MTOS_ERR_INVALID_ARG, MTOS_ERR_IS_DIR, MTOS_ERR_NO_MEM, MTOS_ERR_NOT_DIR,
+    MTOS_ERR_NOT_FOUND, MTOS_ERR_UNSUPPORTED, MtStatus,
 };
 use base_proto::{
     OAPPEND, OREAD, OTRUNC, PROTO_VERSION, QID_DIR, QID_FILE, Qid, ReqCtx, STAT_HIDDEN, STAT_READ, STAT_SYSTEM,
@@ -78,15 +78,15 @@ struct Fat {
 }
 
 impl Fat {
-    fn vol(&mut self) -> Result<&mut Vol, DosStatus> {
-        self.vol.as_mut().ok_or(DOS_ERR_NOT_FOUND)
+    fn vol(&mut self) -> Result<&mut Vol, MtStatus> {
+        self.vol.as_mut().ok_or(MTOS_ERR_NOT_FOUND)
     }
 
-    fn node(&self, fid: u32) -> Result<&Node, DosStatus> {
-        self.fids.get(&fid).ok_or(DOS_ERR_NOT_FOUND)
+    fn node(&self, fid: u32) -> Result<&Node, MtStatus> {
+        self.fids.get(&fid).ok_or(MTOS_ERR_NOT_FOUND)
     }
 
-    fn info(&mut self, slots: &[Loc]) -> Result<Info, DosStatus> {
+    fn info(&mut self, slots: &[Loc]) -> Result<Info, MtStatus> {
         let v = self.vol()?;
         let Some(l) = slots.last() else {
             return Ok(Info { dir: true, first: v.root, size: 0, attr: ATTR_DIR, time: 0, date: 0 });
@@ -95,7 +95,7 @@ impl Fat {
         let e = &s[l.off..l.off + 32];
         // Removed through another fid.
         if e[0] == 0 || e[0] == FREE {
-            return Err(DOS_ERR_NOT_FOUND);
+            return Err(MTOS_ERR_NOT_FOUND);
         }
         let (first, size, time, date) = fields(e);
         Ok(Info { dir: e[11] & ATTR_DIR != 0, first, size, attr: e[11], time, date })
@@ -123,7 +123,7 @@ impl Fat {
         s
     }
 
-    fn list(&mut self, dir: u32) -> Result<Vec<Ent>, DosStatus> {
+    fn list(&mut self, dir: u32) -> Result<Vec<Ent>, MtStatus> {
         let (raw, lbas) = self.vol()?.dir(dir)?;
         Ok(parse(&raw, &lbas))
     }
@@ -132,7 +132,7 @@ impl Fat {
         fat_time(self.host.time().1)
     }
 
-    fn put(&mut self, l: Loc, e: &[u8; 32]) -> Result<(), DosStatus> {
+    fn put(&mut self, l: Loc, e: &[u8; 32]) -> Result<(), MtStatus> {
         let v = self.vol()?;
         let mut s = v.sector(l.lba)?;
         s[l.off..l.off + 32].copy_from_slice(e);
@@ -140,7 +140,7 @@ impl Fat {
     }
 
     // Rewrites the 8.3 entry at l with first and size, stamped now.
-    fn update(&mut self, l: Loc, first: u32, size: u32) -> Result<(), DosStatus> {
+    fn update(&mut self, l: Loc, first: u32, size: u32) -> Result<(), MtStatus> {
         let (t, d) = self.now();
         let v = self.vol()?;
         let mut s = v.sector(l.lba)?;
@@ -156,7 +156,7 @@ impl Fat {
 
     // Puts ents in consecutive free slots of directory dir, growing it by
     // a cluster if it has none; returns where they went.
-    fn add(&mut self, dir: u32, ents: &[[u8; 32]]) -> Result<Vec<Loc>, DosStatus> {
+    fn add(&mut self, dir: u32, ents: &[[u8; 32]]) -> Result<Vec<Loc>, MtStatus> {
         for _ in 0..2 {
             let (raw, lbas) = self.vol()?.dir(dir)?;
             let mut run = 0;
@@ -180,22 +180,22 @@ impl Fat {
             let c = v.alloc(Some(last))?;
             v.zero(c)?;
         }
-        Err(DOS_ERR_NO_MEM)
+        Err(MTOS_ERR_NO_MEM)
     }
 }
 
 impl Driver for Fat {
     const NAME: &'static str = "sys-fat";
 
-    fn init(host: Host, cfg: &[u8]) -> Result<Fat, DosStatus> {
-        let cfg = core::str::from_utf8(cfg).map_err(|_| DOS_ERR_INVALID_ARG)?;
+    fn init(host: Host, cfg: &[u8]) -> Result<Fat, MtStatus> {
+        let cfg = core::str::from_utf8(cfg).map_err(|_| MTOS_ERR_INVALID_ARG)?;
         let (mut blk, mut part) = ("blk0", None);
         for kv in cfg.split(';').filter(|s| !s.is_empty()) {
             match kv.split_once('=') {
                 Some(("blk", v)) => blk = v,
                 Some(("part", "auto")) => part = None,
-                Some(("part", v)) => part = Some(v.parse::<usize>().ok().filter(|&n| n > 0).ok_or(DOS_ERR_INVALID_ARG)?),
-                _ => return Err(DOS_ERR_INVALID_ARG),
+                Some(("part", v)) => part = Some(v.parse::<usize>().ok().filter(|&n| n > 0).ok_or(MTOS_ERR_INVALID_ARG)?),
+                _ => return Err(MTOS_ERR_INVALID_ARG),
             }
         }
         let blk = host.open(blk)?;
@@ -205,11 +205,11 @@ impl Driver for Fat {
 }
 
 impl Server for Fat {
-    fn version(&mut self, _: ReqCtx, msize: u32, v: &str) -> Result<(u32, &str), DosStatus> {
+    fn version(&mut self, _: ReqCtx, msize: u32, v: &str) -> Result<(u32, &str), MtStatus> {
         Ok((msize, if v == PROTO_VERSION { PROTO_VERSION } else { "unknown" }))
     }
 
-    fn attach(&mut self, _: ReqCtx, fid: u32, _: &[u8]) -> Result<Qid, DosStatus> {
+    fn attach(&mut self, _: ReqCtx, fid: u32, _: &[u8]) -> Result<Qid, MtStatus> {
         if self.vol.is_none() {
             self.vol = Some(Vol::mount(self.host, self.blk, self.part)?);
         }
@@ -217,11 +217,11 @@ impl Server for Fat {
         Ok(qid(&[], true))
     }
 
-    fn flush(&mut self, _: ReqCtx, _: u16) -> Result<(), DosStatus> {
+    fn flush(&mut self, _: ReqCtx, _: u16) -> Result<(), MtStatus> {
         Ok(())
     }
 
-    fn walk(&mut self, _: ReqCtx, fid: u32, new_fid: u32, wnames: &[&str]) -> Result<WalkResult, DosStatus> {
+    fn walk(&mut self, _: ReqCtx, fid: u32, new_fid: u32, wnames: &[&str]) -> Result<WalkResult, MtStatus> {
         let n = self.node(fid)?;
         let (mut slots, mut name) = (n.slots.clone(), n.name.clone());
         let mut w = WalkResult::default();
@@ -243,15 +243,15 @@ impl Server for Fat {
         Ok(w)
     }
 
-    fn open(&mut self, _: ReqCtx, fid: u32, mode: u8) -> Result<(Qid, u32), DosStatus> {
+    fn open(&mut self, _: ReqCtx, fid: u32, mode: u8) -> Result<(Qid, u32), MtStatus> {
         let slots = self.node(fid)?.slots.clone();
         let i = self.info(&slots)?;
         let write = mode & 3 != OREAD;
         if write && i.dir {
-            return Err(DOS_ERR_IS_DIR);
+            return Err(MTOS_ERR_IS_DIR);
         }
         if write && self.mode(i.attr) & STAT_WRITE == 0 {
-            return Err(DOS_ERR_ACCESS);
+            return Err(MTOS_ERR_ACCESS);
         }
         if let Some(&l) = slots.last().filter(|_| write && mode & OTRUNC != 0 && i.first != 0) {
             self.vol()?.free_chain(i.first)?;
@@ -263,22 +263,22 @@ impl Server for Fat {
         Ok((qid(&slots, i.dir), 0))
     }
 
-    fn create(&mut self, _: ReqCtx, fid: u32, name: &str, mode: u8, kind: u8) -> Result<(Qid, u32), DosStatus> {
+    fn create(&mut self, _: ReqCtx, fid: u32, name: &str, mode: u8, kind: u8) -> Result<(Qid, u32), MtStatus> {
         if kind & !QID_DIR != 0 {
-            return Err(DOS_ERR_INVALID_ARG);
+            return Err(MTOS_ERR_INVALID_ARG);
         }
         check_name(name)?;
         let parent = self.node(fid)?.slots.clone();
         let i = self.info(&parent)?;
         if !i.dir {
-            return Err(DOS_ERR_NOT_DIR);
+            return Err(MTOS_ERR_NOT_DIR);
         }
         if self.vol()?.ro() {
-            return Err(DOS_ERR_ACCESS);
+            return Err(MTOS_ERR_ACCESS);
         }
         let ents = self.list(i.first)?;
         if ents.iter().any(|e| e.name.eq_ignore_ascii_case(name)) {
-            return Err(DOS_ERR_EXISTS);
+            return Err(MTOS_ERR_EXISTS);
         }
         let taken = |s: &[u8; 11]| ents.iter().any(|e| &e.sfn == s);
         let (sfn, long) = match sfn_of(name) {
@@ -306,10 +306,10 @@ impl Server for Fat {
         Ok((q, 0))
     }
 
-    fn read(&mut self, _: ReqCtx, fid: u32, offset: u64, out: &mut [u8]) -> Result<usize, DosStatus> {
+    fn read(&mut self, _: ReqCtx, fid: u32, offset: u64, out: &mut [u8]) -> Result<usize, MtStatus> {
         let n = self.node(fid)?;
         if n.mode.is_none() {
-            return Err(DOS_ERR_ACCESS);
+            return Err(MTOS_ERR_ACCESS);
         }
         let slots = n.slots.clone();
         let i = self.info(&slots)?;
@@ -325,19 +325,19 @@ impl Server for Fat {
         self.vol()?.read_at(i.first, offset, &mut out[..len])
     }
 
-    fn write(&mut self, _: ReqCtx, fid: u32, offset: u64, data: &[u8]) -> Result<usize, DosStatus> {
+    fn write(&mut self, _: ReqCtx, fid: u32, offset: u64, data: &[u8]) -> Result<usize, MtStatus> {
         let n = self.node(fid)?;
         let (slots, mode) = (n.slots.clone(), n.mode);
         let Some(m) = mode.filter(|m| m & 3 != OREAD) else {
-            return Err(DOS_ERR_ACCESS);
+            return Err(MTOS_ERR_ACCESS);
         };
         let i = self.info(&slots)?;
         let Some(&l) = slots.last().filter(|_| !i.dir) else {
-            return Err(DOS_ERR_IS_DIR);
+            return Err(MTOS_ERR_IS_DIR);
         };
         let off = if m & OAPPEND != 0 { i.size as u64 } else { offset };
         // FAT files end below 4 GiB.
-        let end = off.checked_add(data.len() as u64).filter(|&e| e <= u32::MAX as u64).ok_or(DOS_ERR_NO_MEM)?;
+        let end = off.checked_add(data.len() as u64).filter(|&e| e <= u32::MAX as u64).ok_or(MTOS_ERR_NO_MEM)?;
         let mut first = i.first;
         let v = self.vol()?;
         let mut at = i.size as u64;
@@ -351,7 +351,7 @@ impl Server for Fat {
         Ok(data.len())
     }
 
-    fn stat(&mut self, _: ReqCtx, fid: u32, out: &mut Stat) -> Result<(), DosStatus> {
+    fn stat(&mut self, _: ReqCtx, fid: u32, out: &mut Stat) -> Result<(), MtStatus> {
         let n = self.node(fid)?;
         let (slots, name) = (n.slots.clone(), n.name.clone());
         let i = self.info(&slots)?;
@@ -359,18 +359,18 @@ impl Server for Fat {
         Ok(())
     }
 
-    fn wstat(&mut self, _: ReqCtx, _: u32, _: &Stat) -> Result<(), DosStatus> {
-        Err(DOS_ERR_UNSUPPORTED)
+    fn wstat(&mut self, _: ReqCtx, _: u32, _: &Stat) -> Result<(), MtStatus> {
+        Err(MTOS_ERR_UNSUPPORTED)
     }
 
-    fn remove(&mut self, _: ReqCtx, fid: u32) -> Result<(), DosStatus> {
-        let n = self.fids.remove(&fid).ok_or(DOS_ERR_NOT_FOUND)?;
+    fn remove(&mut self, _: ReqCtx, fid: u32) -> Result<(), MtStatus> {
+        let n = self.fids.remove(&fid).ok_or(MTOS_ERR_NOT_FOUND)?;
         if n.slots.is_empty() || self.vol()?.ro() {
-            return Err(DOS_ERR_ACCESS);
+            return Err(MTOS_ERR_ACCESS);
         }
         let i = self.info(&n.slots)?;
         if i.dir && !self.list(i.first)?.is_empty() {
-            return Err(DOS_ERR_BUSY);
+            return Err(MTOS_ERR_BUSY);
         }
         if i.first != 0 {
             self.vol()?.free_chain(i.first)?;
@@ -384,8 +384,8 @@ impl Server for Fat {
         Ok(())
     }
 
-    fn clunk(&mut self, _: ReqCtx, fid: u32) -> Result<(), DosStatus> {
-        self.fids.remove(&fid).map(|_| ()).ok_or(DOS_ERR_NOT_FOUND)
+    fn clunk(&mut self, _: ReqCtx, fid: u32) -> Result<(), MtStatus> {
+        self.fids.remove(&fid).map(|_| ()).ok_or(MTOS_ERR_NOT_FOUND)
     }
 }
 

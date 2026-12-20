@@ -32,10 +32,10 @@ fn cargo(dir: &Path) -> Command {
     c
 }
 
-/// Builds one package for an mtdos target, linked with the given script
+/// Builds one package for an mtos target, linked with the given script
 /// and extra linker arguments.
 pub fn build_elf(root: &Path, ws: &Path, arch: &str, pkg: &str, script: &str, kind: &str, args: &[&str]) -> Result<(), String> {
-    let spec = root.join(format!("tgt/{arch}-unknown-mtdos.json"));
+    let spec = root.join(format!("tgt/{arch}-unknown-mtos.json"));
     let ld = format!("-Clink-arg=-T{}", root.join("tgt").join(script).display());
     let mut c = cargo(ws);
     c.args(["rustc", "-q", "-Zjson-target-spec"]).args(BUILD_STD).arg("--target").arg(&spec);
@@ -96,8 +96,8 @@ fn crc32(b: &[u8]) -> u32 {
 
 // GUIDs as stored on disk (first three fields little-endian).
 const ESP_TYPE: [u8; 16] = [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B];
-const DISK_GUID: [u8; 16] = *b"MT-DOS disk guid";
-const PART_GUID: [u8; 16] = *b"MT-DOS part guid";
+const DISK_GUID: [u8; 16] = *b"MTOS disk guid  ";
+const PART_GUID: [u8; 16] = *b"MTOS part guid  ";
 
 fn gpt_header(total: usize, mine: usize, other: usize, entries_lba: usize, entries_crc: u32) -> [u8; 92] {
     let mut h = [0u8; 92];
@@ -139,7 +139,7 @@ fn disk(part: &[u8]) -> Vec<u8> {
     e[16..32].copy_from_slice(&PART_GUID);
     e[32..40].copy_from_slice(&(PART_LBA as u64).to_le_bytes());
     e[40..48].copy_from_slice(&((PART_LBA + psec - 1) as u64).to_le_bytes());
-    for (i, c) in "MT-DOS".encode_utf16().enumerate() {
+    for (i, c) in "MTOS".encode_utf16().enumerate() {
         e[56 + 2 * i..58 + 2 * i].copy_from_slice(&c.to_le_bytes());
     }
     let ecrc = crc32(&entries);
@@ -161,22 +161,22 @@ fn read(p: &Path) -> Result<Vec<u8>, String> {
 pub fn build(root: &Path) -> Result<PathBuf, String> {
     let drv = root.join("drv");
     build_efi(root, "x86_64-unknown-uefi")?;
-    build_elf(root, root, "amd64", "doskrnl-ex", "krnl.ld", "--bins", &[])?;
+    build_elf(root, root, "amd64", "mtoskrnl-ex", "krnl.ld", "--bins", &[])?;
     for p in ["sys-virtio-blk", "sys-fat", "sys-test", "sys-ps2kbd"] {
         build_elf(root, &drv, "amd64", p, "sys.ld", "--lib", &[])?;
     }
 
-    let out = root.join("target/mtdos-amd64");
+    let out = root.join("target/mtos-amd64");
     fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-    build_elf(root, root, "amd64", "dosdll-dll", "dll.ld", "--lib", &DOSDLL_ARGS)?;
-    let dll = out.join("dos.dll");
-    fs::copy(root.join("target/amd64-unknown-mtdos/debug/libdos.so"), &dll).map_err(|e| format!("{}: {e}", dll.display()))?;
-    // Exes link against dos.dll by its file name (-l:dos.dll).
+    build_elf(root, root, "amd64", "mtdll-dll", "dll.ld", "--lib", &MTDLL_ARGS)?;
+    let dll = out.join("mtos.dll");
+    fs::copy(root.join("target/amd64-unknown-mtos/debug/libmtos.so"), &dll).map_err(|e| format!("{}: {e}", dll.display()))?;
+    // Exes link against mtos.dll by its file name (-l:mtos.dll).
     let lib = format!("-L{}", out.display());
     for p in ["usr-ldrtest", "usr-stdtest"] {
         build_elf(root, root, "amd64", p, "exe.ld", "--bins", &[&lib])?;
     }
-    let dd = drv.join("target/amd64-unknown-mtdos/debug");
+    let dd = drv.join("target/amd64-unknown-mtos/debug");
     // sys-test.sys and sys-ps2kbd.sys are for test-qemu's checks, not
     // boot-critical; sm.exe will load sys-ps2kbd.sys from \drv\.
     let bnd = pack(&[
@@ -193,19 +193,19 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
     let part = out.join("part.img");
     let _ = fs::remove_file(&part);
     let kib = PART_KIB.to_string();
-    run(Command::new("mkfs.fat").args(["-F", "32", "-s", "1", "-n", "MTDOS", "-C"]).arg(&part).arg(&kib).stdout(Stdio::null()))?;
+    run(Command::new("mkfs.fat").args(["-F", "32", "-s", "1", "-n", "MTOS", "-C"]).arg(&part).arg(&kib).stdout(Stdio::null()))?;
     let img = |s: &str| format!("::{s}");
     run(Command::new("mmd").arg("-i").arg(&part).args(DIRS.map(img)))?;
     let copies = [
         (root.join("target/x86_64-unknown-uefi/debug/boot-efi.efi"), "/EFI/BOOT/BOOTX64.EFI"),
-        (root.join("target/amd64-unknown-mtdos/debug/doskrnl"), "/DOS/doskrnl.exe"),
-        (bnd_path, "/DOS/boot.bnd"),
+        (root.join("target/amd64-unknown-mtos/debug/mtoskrnl"), "/MTOS/mtoskrnl.exe"),
+        (bnd_path, "/MTOS/boot.bnd"),
         (readme, "/README.TXT"),
-        (dd.join("libsys_ps2kbd.so"), "/DOS/Drivers/sys-ps2kbd.sys"),
-        (dll, "/DOS/Library/dos.dll"),
+        (dd.join("libsys_ps2kbd.so"), "/MTOS/Drivers/sys-ps2kbd.sys"),
+        (dll, "/MTOS/Library/mtos.dll"),
         // Until sm.exe is written (roadmap Slice 6).
-        (root.join("target/amd64-unknown-mtdos/debug/ldrtest"), "/DOS/Programs/sm.exe"),
-        (root.join("target/amd64-unknown-mtdos/debug/stdtest"), "/DOS/Programs/stdtest.exe"),
+        (root.join("target/amd64-unknown-mtos/debug/ldrtest"), "/MTOS/Programs/sm.exe"),
+        (root.join("target/amd64-unknown-mtos/debug/stdtest"), "/MTOS/Programs/stdtest.exe"),
     ];
     for (src, dst) in copies {
         run(Command::new("mcopy").arg("-o").arg("-i").arg(&part).arg(src).arg(img(dst)))?;
@@ -218,16 +218,16 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
 }
 
 const MTDB_FLAG_BOOT_CRITICAL: u32 = 1;
-const DOSDLL_ARGS: [&str; 2] = ["-soname=dos.dll", "-eLdrInitializeThunk"];
+const MTDLL_ARGS: [&str; 2] = ["-soname=mtos.dll", "-eLdrInitializeThunk"];
 // Parents before children: mmd does not make them.
 const DIRS: [&str; 15] = [
     "/EFI",
     "/EFI/BOOT",
-    "/DOS",
-    "/DOS/Programs",
-    "/DOS/Library",
-    "/DOS/Drivers",
-    "/DOS/Config",
+    "/MTOS",
+    "/MTOS/Programs",
+    "/MTOS/Library",
+    "/MTOS/Drivers",
+    "/MTOS/Config",
     "/Programs",
     "/ProgramData",
     "/ProgramData/Config",
@@ -237,16 +237,16 @@ const DIRS: [&str; 15] = [
     "/Home/Documents",
     "/Home/Music",
 ];
-// C:\README.TXT; doskrnl-ex's checks read it back.
-const README: &str = "Welcome to MT-DOS.\n";
+// C:\README.TXT; mtoskrnl-ex's checks read it back.
+const README: &str = "Welcome to MTOS.\n";
 
 // Typed into the PS/2 keyboard through QEMU's monitor.
 const KEYS: &str = "sendkey h\nsendkey i\nsendkey ret\n";
 
 // What the boot must print, in order. ldrtest stands in for sm.exe.
 const EXPECT: [&str; 36] = [
-    "MT-DOS boot ok",
-    "doskrnl ok",
+    "MTOS boot ok",
+    "mtoskrnl ok",
     "hal: gdt idt ok",
     "acpi: ",
     "mem: ",
@@ -280,16 +280,16 @@ const EXPECT: [&str; 36] = [
     "stdtest: ok",
     "ldrtest: ok",
     "ldrtest: fini",
-    "boot: C:\\DOS\\Programs\\sm.exe exited 0",
+    "boot: C:\\MTOS\\Programs\\sm.exe exited 0",
 ];
 
 pub fn test_qemu(root: &Path) -> Result<(), String> {
     let disk = build(root)?;
     let code = env::var("OVMF_CODE").unwrap_or("/usr/share/edk2/ovmf/OVMF_CODE.fd".into());
     let vars_src = env::var("OVMF_VARS").unwrap_or("/usr/share/edk2/ovmf/OVMF_VARS.fd".into());
-    let vars = root.join("target/mtdos-amd64/vars.fd");
+    let vars = root.join("target/mtos-amd64/vars.fd");
     fs::copy(&vars_src, &vars).map_err(|e| format!("{vars_src}: {e}"))?;
-    let monitor = root.join("target/mtdos-amd64/monitor.sock");
+    let monitor = root.join("target/mtos-amd64/monitor.sock");
     let _ = fs::remove_file(&monitor);
 
     let mut child = Command::new("qemu-system-x86_64")
@@ -355,8 +355,8 @@ pub fn test_qemu(root: &Path) -> Result<(), String> {
 /// Builds every image the aarch64 gate covers.
 pub fn check_aarch64(root: &Path) -> Result<(), String> {
     build_efi(root, "aarch64-unknown-uefi")?;
-    build_elf(root, root, "aarch64", "doskrnl-ex", "krnl.ld", "--bins", &[])?;
-    build_elf(root, root, "aarch64", "dosdll-dll", "dll.ld", "--lib", &DOSDLL_ARGS)?;
+    build_elf(root, root, "aarch64", "mtoskrnl-ex", "krnl.ld", "--bins", &[])?;
+    build_elf(root, root, "aarch64", "mtdll-dll", "dll.ld", "--lib", &MTDLL_ARGS)?;
     for p in ["usr-sm", "usr-cmd"] {
         build_elf(root, root, "aarch64", p, "exe.ld", "--bins", &[])?;
     }

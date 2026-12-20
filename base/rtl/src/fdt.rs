@@ -3,7 +3,7 @@
 //! Flattened device tree scanner. parse validates the whole structure block
 //! once; the iterators after it assume that and stop at anything unexpected.
 
-use base_abi::{DOS_ERR_BAD_FORMAT, DosStatus};
+use base_abi::{MTOS_ERR_BAD_FORMAT, MtStatus};
 
 pub const FDT_MAGIC: u32 = 0xd00d_feed;
 pub const MAX_DEPTH: usize = 16;
@@ -64,8 +64,8 @@ pub fn str_prop(v: &[u8]) -> Option<&str> {
     core::str::from_utf8(v).ok()
 }
 
-pub fn parse(bytes: &[u8]) -> Result<Fdt<'_>, DosStatus> {
-    let bad = DOS_ERR_BAD_FORMAT;
+pub fn parse(bytes: &[u8]) -> Result<Fdt<'_>, MtStatus> {
+    let bad = MTOS_ERR_BAD_FORMAT;
     let h = |i: usize| be32(bytes, i * 4).ok_or(bad);
     if bytes.len() < HDR_LEN || h(0)? != FDT_MAGIC {
         return Err(bad);
@@ -444,7 +444,7 @@ mod tests {
     }
 
     fn rejects(blob: &[u8]) {
-        assert_eq!(parse(blob).err(), Some(DOS_ERR_BAD_FORMAT));
+        assert_eq!(parse(blob).err(), Some(MTOS_ERR_BAD_FORMAT));
     }
 
     #[test]

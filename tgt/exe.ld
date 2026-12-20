@@ -16,7 +16,7 @@ PHDRS
 
 SECTIONS
 {
-	/* The headers are mapped with rodata: dos.dll's loader finds the
+	/* The headers are mapped with rodata: mtos.dll's loader finds the
 	   phdrs and PT_DYNAMIC of an image the kernel mapped at its vaddr 0. */
 	. = SIZEOF_HEADERS;
 	.rodata : { *(.rodata .rodata.*) } :rodata

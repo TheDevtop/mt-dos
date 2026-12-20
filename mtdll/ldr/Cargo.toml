@@ -1,0 +1,10 @@
+[package]
+name = "mtdll-ldr"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+base-abi = { path = "../../base/abi" }
+base-rtl = { path = "../../base/rtl" }
+mtdll-rt = { path = "../rt" }
+mtdll-sys = { path = "../sys" }

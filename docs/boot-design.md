@@ -1,19 +1,19 @@
-# MT-DOS Bootloader Design & Requirements Specification
+# MtOS Bootloader Design & Requirements Specification
 
 | Field | Value |
 | :--- | :--- |
 | **Bootloader Binaries** | `bootx64.efi` (`amd64` UEFI) · `bootaa64.efi` (`aarch64` UEFI) |
 | **Source Crates** | `boot-efi` (`boot/efi`) · `boot-vid` (`boot/vid`) |
 | **Shared ABI Crate** | `base-bootabi` (`base/bootabi`, Decision **30B**) |
-| **Container Format** | UEFI PE32+ application (loads ELF64 `ET_DYN` `doskrnl.exe` with `MT_KIND_KRNL`, **25A**) |
+| **Container Format** | UEFI PE32+ application (loads ELF64 `ET_DYN` `mtoskrnl.exe` with `MT_KIND_KRNL`, **25A**) |
 | **Language & Safety** | Rust `#![no_std]`, minimal audited `unsafe` (`SAFETY.md`), checked arithmetic |
 | **Primary Targets** | `amd64` QEMU/OVMF (**M1**) · Raspberry Pi 4 / 400 `aarch64` UEFI (**M2**) |
 | **Document Version** | 1.1 (Reconciled with Decisions `13A`–`33A` / `22B`) |
 
 **Companion Documents:**
-* **Overall philosophy, constraints, DAG, ELF64 & `base-proto`:** `mtdos-design.md`
-* **Runtime library (`dos.dll`), loader & C ABI:** `dosdll-design.md`
-* **Kernel internals, HAL, subsystems, drivers & boot sequence:** `doskrnl-design.md`
+* **Overall philosophy, constraints, DAG, ELF64 & `base-proto`:** `mtos-design.md`
+* **Runtime library (`mtos.dll`), loader & C ABI:** `mtdll-design.md`
+* **Kernel internals, HAL, subsystems, drivers & boot sequence:** `mtoskrnl-design.md`
 * **Ordered slices, verification gates & Milestones 1–3:** `roadmap.md`
 * **On-disk `C:\` layout & namespace union bindings:** `fsdir-design.md`
 
@@ -21,14 +21,14 @@
 
 ## 1. Purpose, Scope & Design Philosophy
 
-The MT-DOS bootloader (`bootx64.efi` / `bootaa64.efi`) is a **thin, disposable UEFI stage** whose sole job is to transition the platform cleanly from UEFI firmware into `doskrnl.exe` (`doskrnl/ex`) with a validated kernel image (`MT_KIND_KRNL`), an immutable hand-off descriptor (`BootInfo` from `base-bootabi`), and an in-memory **boot bundle** (`boot.bnd`) containing the minimal drivers required to mount `C:\`.
+The MtOS bootloader (`bootx64.efi` / `bootaa64.efi`) is a **thin, disposable UEFI stage** whose sole job is to transition the platform cleanly from UEFI firmware into `mtoskrnl.exe` (`mtoskrnl/ex`) with a validated kernel image (`MT_KIND_KRNL`), an immutable hand-off descriptor (`BootInfo` from `base-bootabi`), and an in-memory **boot bundle** (`boot.bnd`) containing the minimal drivers required to mount `C:\`.
 
 Core design principles:
 
 1. **Disposable Stage, Zero Policy:** Performs no scheduling, no driver orchestration, no TOML/config parsing (**3A**), and no filesystem driver loading of its own. All bootloader memory is reclaimable after Phase 0, and `boot.bnd` is freed after `C:\` mounts in Phase 1.
-2. **PE32+ Loader -> ELF64 OS:** UEFI firmware requires PE32+ `.efi` executables, while MT-DOS uses strict little-endian ELF64 `ET_DYN` binaries (`doskrnl.exe`, `*.exe`, `*.dll`, `sys-*.sys`). This boundary is strictly isolated in `boot/`.
-3. **Read-Only Firmware Media Access:** Reads `\DOS\doskrnl.exe` and `\DOS\boot.bnd` solely through UEFI `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` on the single GPT FAT32 partition serving both ESP and `C:\` in M1/M2 (**23B**). Never links `sys-fat.sys` and never supports NTFS.
-4. **Architecture-Symmetric Hand-Off:** Both `amd64` and `aarch64` populate the exact same `#[repr(C)]` `BootInfo` (`176` bytes, `base-bootabi`), establish strict $\text{W} \oplus \text{X}$ higher-half mappings for `doskrnl.exe`, map MMIO/framebuffer separately from Normal Write-Back RAM, and jump with interrupts masked and caches coherent.
+2. **PE32+ Loader -> ELF64 OS:** UEFI firmware requires PE32+ `.efi` executables, while MtOS uses strict little-endian ELF64 `ET_DYN` binaries (`mtoskrnl.exe`, `*.exe`, `*.dll`, `sys-*.sys`). This boundary is strictly isolated in `boot/`.
+3. **Read-Only Firmware Media Access:** Reads `\MTOS\mtoskrnl.exe` and `\MTOS\boot.bnd` solely through UEFI `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` on the single GPT FAT32 partition serving both ESP and `C:\` in M1/M2 (**23B**). Never links `sys-fat.sys` and never supports NTFS.
+4. **Architecture-Symmetric Hand-Off:** Both `amd64` and `aarch64` populate the exact same `#[repr(C)]` `BootInfo` (`176` bytes, `base-bootabi`), establish strict $\text{W} \oplus \text{X}$ higher-half mappings for `mtoskrnl.exe`, map MMIO/framebuffer separately from Normal Write-Back RAM, and jump with interrupts masked and caches coherent.
 5. **Fail Loudly and Safely:** Any error before `ExitBootServices` prints clear diagnostics to both early console (GOP framebuffer if present) and serial/UART, then halts cleanly.
 
 ### 1.1 Out of Scope for the Bootloader
@@ -51,7 +51,7 @@ Core design principles:
 | `boot-efi` | `boot/efi` | `boot-vid`, `base-bootabi`, `base-rtl`, `base-abi` | Zero | Minimal audited (`SAFETY.md`) |
 
 1. **`#![no_std]` Mandatory** across `base/bootabi`, `boot/vid`, and `boot/efi`. Pre-`ExitBootServices` dynamic memory uses UEFI `AllocatePages` / `AllocatePool` safely.
-2. **No Kernel Crate Imports:** `boot/` MUST NOT depend on `doskrnl/hal/*`, `doskrnl/ke/*`, `doskrnl/mm/*`, or any `doskrnl-sv-*` crate. Shared boot hand-off types live strictly in `base-bootabi` (**30B**). Early `aarch64` DTB scanning reuses `#![forbid(unsafe_code)]` `base_rtl::fdt` (**31A**).
+2. **No Kernel Crate Imports:** `boot/` MUST NOT depend on `mtoskrnl/hal/*`, `mtoskrnl/ke/*`, `mtoskrnl/mm/*`, or any `mtoskrnl-sv-*` crate. Shared boot hand-off types live strictly in `base-bootabi` (**30B**). Early `aarch64` DTB scanning reuses `#![forbid(unsafe_code)]` `base_rtl::fdt` (**31A**).
 3. **Strict `unsafe` Lints & Documentation:** Both `boot/vid` and `boot/efi` MUST enable:
    ```rust
    #![no_std]
@@ -61,7 +61,7 @@ Core design principles:
    ```
    Every `unsafe` block/impl requires a `// SAFETY:` comment, every `unsafe fn` requires `# Safety` docs, and each crate maintains `SAFETY.md`.
 4. **Checked Arithmetic Everywhere:** All UEFI buffers, memory map descriptors, ELF64 phdrs (`base_rtl::elf64`), FDT nodes (`base_rtl::fdt`), GOP pixel offsets, and `MTDB` entries use `checked_add`, `checked_mul`, and `checked_sub`.
-5. **Strict $\text{W} \oplus \text{X}$:** `doskrnl.exe` segments are mapped `RX`, `R`, or `RW`—never `RWX`.
+5. **Strict $\text{W} \oplus \text{X}$:** `mtoskrnl.exe` segments are mapped `RX`, `R`, or `RW`—never `RWX`.
 
 ---
 
@@ -110,11 +110,11 @@ A single GPT FAT32 partition serves as both the UEFI ESP and `C:\` in M1/M2 (giv
   BOOT\
     BOOTX64.EFI                # amd64 UEFI bootloader (bootx64.efi)
     BOOTAA64.EFI               # aarch64 UEFI bootloader (bootaa64.efi)
-\DOS\
-  doskrnl.exe                  # ELF64 ET_DYN kernel binary (MT_KIND_KRNL, 25A)
+\MTOS\
+  mtoskrnl.exe                  # ELF64 ET_DYN kernel binary (MT_KIND_KRNL, 25A)
   boot.bnd                     # Contiguous RAM boot bundle (MTDB v1: sys-virtio-blk.sys, sys-fat.sys)
   Programs\                    # sm.exe, cmd.exe, util-*.exe
-  Library\                     # dos.dll
+  Library\                     # mtos.dll
   Drivers\                     # sys-*.sys (incl. amd64 sys-ps2kbd.sys, 22B), udrv-*.exe
   Config\                      # drivers.toml, mounts, net.toml
 \Programs\                     # Third-party apps, one folder each
@@ -133,12 +133,12 @@ A single GPT FAT32 partition serves as both the UEFI ESP and `C:\` in M1/M2 (giv
    * Locate `EFI_GRAPHICS_OUTPUT_PROTOCOL` (GOP), if present, and initialize `boot-vid` (including `red_mask`/`green_mask`/`blue_mask`/`reserved_mask` for `Bitmask` modes). Headless boot (no GOP) MUST succeed cleanly.
 2. **Locate ESP & Load Files into RAM:**
    * Open `EFI_LOADED_IMAGE_PROTOCOL` -> `DeviceHandle` -> `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL`.
-   * Read `\DOS\doskrnl.exe` into bounded, 4 KiB-aligned `AllocatePages` (`EfiLoaderData`) memory.
-   * Read `\DOS\boot.bnd` into contiguous, 4 KiB-aligned `AllocatePages` (`EfiLoaderData`) memory, recording its exact physical span so step 7 marks it `BootMemoryKind::BootBundle`.
-3. **Validate & Map `doskrnl.exe` (ELF64 `ET_DYN`, `MT_KIND_KRNL`):**
+   * Read `\MTOS\mtoskrnl.exe` into bounded, 4 KiB-aligned `AllocatePages` (`EfiLoaderData`) memory.
+   * Read `\MTOS\boot.bnd` into contiguous, 4 KiB-aligned `AllocatePages` (`EfiLoaderData`) memory, recording its exact physical span so step 7 marks it `BootMemoryKind::BootBundle`.
+3. **Validate & Map `mtoskrnl.exe` (ELF64 `ET_DYN`, `MT_KIND_KRNL`):**
    * Validate using `#![forbid(unsafe_code)]` `base_rtl::elf64` (phdr-only; ignores `shdr`) requiring:
-     * All 10 validation checks from `mtdos-design.md` §7.3 (magic, `ELFCLASS64`, `ELFDATA2LSB`, `EV_CURRENT`, `ET_DYN`, matching `e_machine`, checked bounds, non-overlapping `PT_LOAD`, `p_vaddr + p_memsz` overflow, congruence, strict $\text{W} \oplus \text{X}$, non-exec `PT_GNU_STACK`, `DT_RELA` only, `e_entry` inside `RX`).
-     * Valid `"MT-DOS\0"` (`namesz == 7`) `PT_NOTE` with **`n_type == MT_KIND_KRNL (0x4D54_0004)`** and `boot_abi_version == 1` (**25A**). Reject `MT_KIND_EXE`, `MT_KIND_DLL`, and `MT_KIND_SYS`.
+     * All 10 validation checks from `mtos-design.md` §7.3 (magic, `ELFCLASS64`, `ELFDATA2LSB`, `EV_CURRENT`, `ET_DYN`, matching `e_machine`, checked bounds, non-overlapping `PT_LOAD`, `p_vaddr + p_memsz` overflow, congruence, strict $\text{W} \oplus \text{X}$, non-exec `PT_GNU_STACK`, `DT_RELA` only, `e_entry` inside `RX`).
+     * Valid `"MTOS\0"` (`namesz == 5`) `PT_NOTE` with **`n_type == MT_KIND_KRNL (0x4D54_0004)`** and `boot_abi_version == 1` (**25A**). Reject `MT_KIND_EXE`, `MT_KIND_DLL`, and `MT_KIND_SYS`.
      * Zero `DT_NEEDED`, no `PT_TLS`, no `DT_INIT_ARRAY`.
    * `e_entry` is relative to link base `0`; `kernel_virt_base` is a shared fixed constant per architecture in v1 (KASLR deferred).
    * Allocate physical frames covering the rounded-up virtual span (zeroing `.bss`), record span as `BootMemoryKind::KernelImage`, copy `PT_LOAD` segments, and apply **`RELATIVE` relocations only** (`R_X86_64_RELATIVE` / `R_AARCH64_RELATIVE`).
@@ -148,7 +148,7 @@ A single GPT FAT32 partition serves as both the UEFI ESP and `C:\` in M1/M2 (giv
 5. **Discover Firmware Tables & Emit Bring-Up Marker:**
    * Scan `ConfigurationTable` for `ACPI_20_TABLE_GUID` (preferred on `amd64`, fallback ACPI 1.0) and `EFI_DTB_TABLE_GUID` (primary on `aarch64`, scanned via `base_rtl::fdt` for `early_uart_*` per **31A**).
    * Record `runtime_services_phys` (optional).
-   * Emit `"MT-DOS boot ok"` on serial right before exiting boot services during Slice 2 bring-up verification.
+   * Emit `"MTOS boot ok"` on serial right before exiting boot services during Slice 2 bring-up verification.
 6. **Exit UEFI Boot Services (Canonical Retry Loop):**
    * Allocate a memory-map buffer sized `map_size + (8 * desc_size)` *before* the loop.
    * On every attempt (up to 3 tries, zero intervening prints or allocations): **reset `map_size = buf_capacity`**, call `GetMemoryMap`, capture `map_key`, and call `ExitBootServices(image_handle, map_key)`. Retry only on `EFI_INVALID_PARAMETER`.
@@ -163,12 +163,12 @@ A single GPT FAT32 partition serves as both the UEFI ESP and `C:\` in M1/M2 (giv
      * `EfiMemoryMappedIO`, `EfiMemoryMappedIOPortSpace`, `EfiUnusableMemory`, `EfiPalCode` -> `Reserved`
      * `EfiLoaderData` -> split explicitly to tag exact sub-ranges as `BootBundle`, `KernelImage` (kernel span **and the boot stack**, so Phase 0 cannot reclaim the stack it runs on), `PageTables`, and `FirmwareData` (`BootInfo`, normalized memmap, DTB copy if needed); remainder becomes `BootReclaimable`.
    * Build fresh higher-half page tables mapping:
-     * `doskrnl.exe` `PT_LOAD` segments with strict $\text{W} \oplus \text{X}$ (`RX`, `R`, `RW`) and unmapped guard pages.
+     * `mtoskrnl.exe` `PT_LOAD` segments with strict $\text{W} \oplus \text{X}$ (`RX`, `R`, `RW`) and unmapped guard pages.
      * Higher-half direct map (`HHDM`) covering **RAM only** (Normal Write-Back cacheable).
      * **Dedicated MMIO virtual window** (separate from Normal Write-Back HHDM!) mapping GOP framebuffer (`WC`/`Normal-NC` or `Device-nGnRnE`) and early UART MMIO (`Device-nGnRnE`) to avoid mismatched-attribute aliasing and speculative MMIO faults on `aarch64`.
-     * Temporary identity map of the trampoline jump page (removed by `doskrnl-ke-vm` in Phase 0).
+     * Temporary identity map of the trampoline jump page (removed by `mtoskrnl-ke-vm` in Phase 0).
      * Fresh kernel boot stack (**128 KiB** minimum; **256 KiB recommended in debug builds**) mapped `RW`, non-executable, with an unmapped guard page below.
-8. **Transfer Control to `doskrnl.exe`:**
+8. **Transfer Control to `mtoskrnl.exe`:**
    * Execute arch quiesce sequence (Section 7) and jump to `kernel_virt_base + e_entry` passing `&BootInfo` (HHDM pointer).
 
 ---
@@ -184,7 +184,7 @@ A single GPT FAT32 partition serves as both the UEFI ESP and `C:\` in M1/M2 (giv
 
 ## 6. Binary Interface Contracts (`base/bootabi`, `base-bootabi`)
 
-All structures live in `#![forbid(unsafe_code)]` `base/bootabi` (**30B**), imported solely by `boot/` and `doskrnl/hal/*` + `doskrnl/ex`.
+All structures live in `#![forbid(unsafe_code)]` `base/bootabi` (**30B**), imported solely by `boot/` and `mtoskrnl/hal/*` + `mtoskrnl/ex`.
 
 ### 6.1 `BootInfo` Structure (`#[repr(C)]`, `BOOT_ABI_VERSION = 1`, Exact Size = `176` Bytes)
 
@@ -197,7 +197,7 @@ pub enum BootMemoryKind {
     Usable          = 0, // Free RAM ready for PFN allocator immediately
     BootReclaimable = 1, // Loader code/data, temp buffers; reclaim after Phase 0
     BootBundle      = 2, // RAM boot.bnd payload; reclaim after Phase 1 mounts C:\
-    KernelImage     = 3, // doskrnl.exe mapped PT_LOAD frames
+    KernelImage     = 3, // mtoskrnl.exe mapped PT_LOAD frames
     PageTables      = 4, // Initial bootloader-built page tables
     FirmwareData    = 5, // ACPI tables, DTB blob, BootInfo, normalized memmap
     FirmwareRuntime = 6, // UEFI Runtime Services / ACPI NVS (do not overwrite)
@@ -259,7 +259,7 @@ pub struct BootInfo { // 176 bytes, 8-byte aligned, zero implicit padding
     pub mem_map_ptr: u64,           // Virtual pointer (HHDM) to BootMemoryRegion array
     pub mem_map_len: u64,           // Number of BootMemoryRegion entries
 
-    pub kernel_phys_base: u64,      // Physical start of doskrnl.exe load span
+    pub kernel_phys_base: u64,      // Physical start of mtoskrnl.exe load span
     pub kernel_virt_base: u64,      // Higher-half virtual base (fixed v1 arch constant)
     pub kernel_size: u64,           // Total mapped span (4 KiB multiple)
     pub hhdm_offset: u64,           // Virtual base of RAM-only direct physical map
@@ -295,7 +295,7 @@ Uncompressed little-endian archive packed by `xtask`:
 ### 7.1 `amd64` (`bootx64.efi` — Milestone 1)
 
 * **CPU Mode & Flags:** 64-bit long mode, 4-level PML4, `CLI`, `CLD`, `IA32_EFER.NXE = 1` (mandatory for $\text{W} \oplus \text{X}$), `CR0.WP = 1`.
-* **Paging:** Higher-half `doskrnl.exe` (`RX`/`R`/`RW` + guard pages), RAM-only `HHDM`, separate MMIO window for GOP framebuffer (`WC`/uncached), temporary identity trampoline page.
+* **Paging:** Higher-half `mtoskrnl.exe` (`RX`/`R`/`RW` + guard pages), RAM-only `HHDM`, separate MMIO window for GOP framebuffer (`WC`/uncached), temporary identity trampoline page.
 * **Entry ABI:** `rdi` = HHDM pointer to `BootInfo`; `rsp` = 16-byte-aligned top of 128 KiB (256 KiB debug) kernel boot stack with unmapped guard page below; `"disable-redzone": true`.
 * **Early Serial:** `COM1` (`0x3F8`, `IoPort16550`, 115200 8N1) initialized for both TX and RX (**22B**).
 * **Firmware Table:** ACPI 2.0 RSDP (`acpi_rsdp_phys`).
@@ -304,8 +304,8 @@ Uncompressed little-endian archive packed by `xtask`:
 
 * **Exception Level Drop (EL2 -> EL1h):**
   * Detect `CurrentEL`. If in EL2: check `HCR_EL2.E2H` (disable VHE traps cleanly if present), set `HCR_EL2.RW = 1`, configure `CNTHCTL_EL2` (`EL1PCTEN | EL1PCEN`), zero `CNTVOFF_EL2`, configure `MDCR_EL2` and `CPTR_EL2` (no FP/debug traps), ensure `SCTLR_EL1` starts cleanly before enabling kernel MMU, install a safe early `VBAR_EL1` halt stub, set `SPSR_EL2 = 0b00101` (EL1h, `DAIF` masked), set `ELR_EL2 = el1_entry`, and execute `eret`.
-* **MMU & Attributes:** Validate `ID_AA64MMFR0_EL1.TGran4` (4 KiB granule supported) and `PARange`. Configure `MAIR_EL1` (Normal Write-Back RAM vs. Normal Non-Cacheable / Device-nGnRnE MMIO), `TCR_EL1`, `TTBR1_EL1` (higher-half `doskrnl.exe` with `UXN`/`PXN` + RAM-only HHDM + **separate MMIO region** for framebuffer & UART), and temporary `TTBR0_EL1` identity trampoline.
-* **Cache Coherency:** Clean D-cache lines for `doskrnl.exe`, `BootInfo`, `boot.bnd`, and page tables to Point of Unification; `ic iallu`; `tlbi vmalle1`; `dsb sy; isb`.
+* **MMU & Attributes:** Validate `ID_AA64MMFR0_EL1.TGran4` (4 KiB granule supported) and `PARange`. Configure `MAIR_EL1` (Normal Write-Back RAM vs. Normal Non-Cacheable / Device-nGnRnE MMIO), `TCR_EL1`, `TTBR1_EL1` (higher-half `mtoskrnl.exe` with `UXN`/`PXN` + RAM-only HHDM + **separate MMIO region** for framebuffer & UART), and temporary `TTBR0_EL1` identity trampoline.
+* **Cache Coherency:** Clean D-cache lines for `mtoskrnl.exe`, `BootInfo`, `boot.bnd`, and page tables to Point of Unification; `ic iallu`; `tlbi vmalle1`; `dsb sy; isb`.
 * **Entry ABI:** `x0` = HHDM pointer to `BootInfo`; `sp` = 16-byte-aligned top of 128 KiB (256 KiB debug) kernel boot stack with guard page below.
 * **Early Serial Discovery (31A):** Parse DTB via `base_rtl::fdt` (`#![forbid(unsafe_code)]`) to discover `Pl011` or `MiniUart` base address and record `early_uart_kind`/`early_uart_phys`—zero hardcoded board addresses.
 
@@ -314,16 +314,16 @@ Uncompressed little-endian archive packed by `xtask`:
 ## 8. Error Handling & Diagnostics
 
 * **Pre-`ExitBootServices`:** Print `[BOOT-ERR] <step>: <reason> (status=0x...)` to serial and `boot-vid`, then halt (`hlt` / `wfe`). Never silently drop back to the UEFI shell.
-* **Key Error Cases:** Missing `\DOS\doskrnl.exe` or `boot.bnd`; `base_rtl::elf64` failure (including wrong `MT_KIND_*`, `RWX`, `DT_REL`, overlapping `PT_LOAD`); corrupt/overlapping/duplicate `MTDB` entries; missing ACPI RSDP (`amd64`) or DTB (`aarch64`); unsupported 4 KiB granule on `aarch64`; `ExitBootServices` retry exhaustion; insufficient contiguous RAM.
+* **Key Error Cases:** Missing `\MTOS\mtoskrnl.exe` or `boot.bnd`; `base_rtl::elf64` failure (including wrong `MT_KIND_*`, `RWX`, `DT_REL`, overlapping `PT_LOAD`); corrupt/overlapping/duplicate `MTDB` entries; missing ACPI RSDP (`amd64`) or DTB (`aarch64`); unsupported 4 KiB granule on `aarch64`; `ExitBootServices` retry exhaustion; insufficient contiguous RAM.
 * **Post-`ExitBootServices`:** No UEFI calls allowed; draw fatal banner directly via mapped framebuffer or emit raw serial bytes, then halt forever.
 
 ---
 
 ## 9. Verification Gates & Milestone Alignment
 
-Matches `mt_dos_roadmap.md`:
+Matches `mtos_roadmap.md`:
 * `cargo xtask check-deps`: Confirms `base-bootabi` has zero deps, `boot/vid` -> `base-bootabi`, and `boot/efi` -> `{boot-vid, base-bootabi, base-rtl, base-abi}`.
 * `cargo xtask check-safety`: Confirms `#![forbid(unsafe_code)]` on `base/bootabi`, `SAFETY.md` and `unsafe` deny lints on `boot/{vid,efi}`.
 * `cargo xtask build --arch amd64`: Produces `bootx64.efi`, packs `boot.bnd` (`sys-virtio-blk.sys`, `sys-fat.sys`), builds single GPT FAT32 image (**23B**).
 * `cargo xtask check-aarch64`: Compile-checks `bootaa64.efi` (`aarch64-unknown-uefi`, **11A**).
-* `cargo xtask test-qemu`: Boots QEMU/OVMF `amd64`, asserts `"MT-DOS boot ok"` (Slice 2), and full boot to `cmd.exe` (Slice 6).
+* `cargo xtask test-qemu`: Boots QEMU/OVMF `amd64`, asserts `"MTOS boot ok"` (Slice 2), and full boot to `cmd.exe` (Slice 6).

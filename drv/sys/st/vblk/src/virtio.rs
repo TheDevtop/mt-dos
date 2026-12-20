@@ -7,7 +7,7 @@
 use core::ptr::{self, read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
 
-use base_abi::{DOS_ERR_INVALID_ARG, DOS_ERR_IO, DOS_ERR_NOT_FOUND, DOS_ERR_TIMEOUT, DOS_ERR_UNSUPPORTED, DosStatus};
+use base_abi::{MTOS_ERR_INVALID_ARG, MTOS_ERR_IO, MTOS_ERR_NOT_FOUND, MTOS_ERR_TIMEOUT, MTOS_ERR_UNSUPPORTED, MtStatus};
 use sdk_kdrv::{Host, PciAddr};
 
 pub const SECTOR: usize = 512;
@@ -100,7 +100,7 @@ unsafe impl Send for Blk {}
 // A capability's (bar, offset, length).
 type Cap = (u32, u32, u32);
 
-fn find(h: &Host) -> Result<PciAddr, DosStatus> {
+fn find(h: &Host) -> Result<PciAddr, MtStatus> {
     for i in 0.. {
         let a = h.pci_find(CLASS, CLASS_MASK, i)?;
         let id = h.pci_read_cfg(a, 0, 4)?;
@@ -108,17 +108,17 @@ fn find(h: &Host) -> Result<PciAddr, DosStatus> {
             return Ok(a);
         }
     }
-    Err(DOS_ERR_NOT_FOUND)
+    Err(MTOS_ERR_NOT_FOUND)
 }
 
-fn bar(h: &Host, a: PciAddr, n: u32) -> Result<u64, DosStatus> {
+fn bar(h: &Host, a: PciAddr, n: u32) -> Result<u64, MtStatus> {
     if n > 5 {
-        return Err(DOS_ERR_INVALID_ARG);
+        return Err(MTOS_ERR_INVALID_ARG);
     }
     let off = 0x10 + 4 * n as u16;
     let lo = h.pci_read_cfg(a, off, 4)?;
     if lo & 1 != 0 {
-        return Err(DOS_ERR_UNSUPPORTED);
+        return Err(MTOS_ERR_UNSUPPORTED);
     }
     let mut pa = (lo & !0xF) as u64;
     if (lo >> 1) & 3 == 2 && n < 5 {
@@ -128,9 +128,9 @@ fn bar(h: &Host, a: PciAddr, n: u32) -> Result<u64, DosStatus> {
 }
 
 // The common, notify and device capabilities, and the notify multiplier.
-fn caps(h: &Host, a: PciAddr) -> Result<(Cap, Cap, Cap, u32), DosStatus> {
+fn caps(h: &Host, a: PciAddr) -> Result<(Cap, Cap, Cap, u32), MtStatus> {
     if h.pci_read_cfg(a, 6, 2)? & 0x10 == 0 {
-        return Err(DOS_ERR_UNSUPPORTED);
+        return Err(MTOS_ERR_UNSUPPORTED);
     }
     let (mut common, mut notify, mut device, mut mult) = (None, None, None, 0);
     let mut p = (h.pci_read_cfg(a, 0x34, 1)? & 0xFC) as u16;
@@ -155,20 +155,20 @@ fn caps(h: &Host, a: PciAddr) -> Result<(Cap, Cap, Cap, u32), DosStatus> {
     }
     match (common, notify, device) {
         (Some(c), Some(n), Some(d)) => Ok((c, n, d, mult)),
-        _ => Err(DOS_ERR_UNSUPPORTED),
+        _ => Err(MTOS_ERR_UNSUPPORTED),
     }
 }
 
 impl Blk {
     /// Finds the first virtio-blk on PCI and brings it up.
-    pub fn open(h: Host) -> Result<Blk, DosStatus> {
+    pub fn open(h: Host) -> Result<Blk, MtStatus> {
         let a = find(&h)?;
         // Memory space, bus mastering, and INTx off: it is polled.
         let cmd = h.pci_read_cfg(a, 4, 2)?;
         h.pci_write_cfg(a, 4, 2, cmd | 0x406)?;
         let (c, n, d, mult) = caps(&h, a)?;
         if (c.2 as usize) < COMMON_LEN || d.2 < 8 {
-            return Err(DOS_ERR_UNSUPPORTED);
+            return Err(MTOS_ERR_UNSUPPORTED);
         }
         let mut b = Blk {
             host: h,
@@ -197,7 +197,7 @@ impl Blk {
         Ok(b)
     }
 
-    fn reset(&self) -> Result<(), DosStatus> {
+    fn reset(&self) -> Result<(), MtStatus> {
         // SAFETY: common maps COMMON_LEN bytes of the common config.
         unsafe { wr::<u8>(self.common, STATUS, 0) };
         // SAFETY: as above.
@@ -205,7 +205,7 @@ impl Blk {
     }
 
     // Device initialization (virtio 1.x §3.1.1) with queue 0.
-    fn start(&mut self, n: Cap, mult: u32) -> Result<(), DosStatus> {
+    fn start(&mut self, n: Cap, mult: u32) -> Result<(), MtStatus> {
         let c = self.common;
         self.reset()?;
         // SAFETY: c maps the common config (open checked its length);
@@ -216,7 +216,7 @@ impl Blk {
             self.ro = rd::<u32>(c, DEV_FEAT) & F_RO != 0;
             wr::<u32>(c, DEV_FEAT_SEL, 1);
             if rd::<u32>(c, DEV_FEAT) & F_VERSION_1 == 0 {
-                return Err(DOS_ERR_UNSUPPORTED);
+                return Err(MTOS_ERR_UNSUPPORTED);
             }
             wr::<u32>(c, DRV_FEAT_SEL, 0);
             wr::<u32>(c, DRV_FEAT, 0);
@@ -224,17 +224,17 @@ impl Blk {
             wr::<u32>(c, DRV_FEAT, F_VERSION_1);
             wr::<u8>(c, STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK);
             if rd::<u8>(c, STATUS) & FEATURES_OK == 0 {
-                return Err(DOS_ERR_UNSUPPORTED);
+                return Err(MTOS_ERR_UNSUPPORTED);
             }
 
             wr::<u16>(c, Q_SELECT, 0);
             if rd::<u16>(c, Q_SIZE) < QSIZE {
-                return Err(DOS_ERR_UNSUPPORTED);
+                return Err(MTOS_ERR_UNSUPPORTED);
             }
             wr::<u16>(c, Q_SIZE, QSIZE);
             let off = rd::<u16>(c, Q_NOTIFY_OFF) as u64 * mult as u64;
             if off + 2 > n.2 as u64 {
-                return Err(DOS_ERR_UNSUPPORTED);
+                return Err(MTOS_ERR_UNSUPPORTED);
             }
             self.notify = self.maps[1].0.add(off as usize);
             let pa = self.dma.0;
@@ -262,11 +262,11 @@ impl Blk {
         Ok(())
     }
 
-    fn wait(&self, done: impl Fn() -> bool) -> Result<(), DosStatus> {
+    fn wait(&self, done: impl Fn() -> bool) -> Result<(), MtStatus> {
         let end = self.host.time().0 + TIMEOUT_NS;
         while !done() {
             if self.host.time().0 > end {
-                return Err(DOS_ERR_TIMEOUT);
+                return Err(MTOS_ERR_TIMEOUT);
             }
             self.host.yield_now();
         }
@@ -282,12 +282,12 @@ impl Blk {
 
     /// Moves len bytes (whole sectors, at most CHUNK) between sector and
     /// the bounce buffer.
-    pub fn io(&mut self, write: bool, sector: u64, len: usize) -> Result<(), DosStatus> {
+    pub fn io(&mut self, write: bool, sector: u64, len: usize) -> Result<(), MtStatus> {
         if self.broken {
-            return Err(DOS_ERR_IO);
+            return Err(MTOS_ERR_IO);
         }
         if len == 0 || len > CHUNK || len % SECTOR != 0 {
-            return Err(DOS_ERR_INVALID_ARG);
+            return Err(MTOS_ERR_INVALID_ARG);
         }
         let (pa, m) = self.dma;
         let descs = [
@@ -326,7 +326,7 @@ impl Blk {
         self.used = want;
         // SAFETY: the device has finished with the request.
         if unsafe { rd::<u8>(m, ST) } != 0 {
-            return Err(DOS_ERR_IO);
+            return Err(MTOS_ERR_IO);
         }
         Ok(())
     }

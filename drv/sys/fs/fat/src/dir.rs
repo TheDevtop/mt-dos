@@ -1,13 +1,13 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Directory entries: 8.3 names, VFAT long names, DOS name rules and FAT
+//! Directory entries: 8.3 names, VFAT long names, MtOS name rules and FAT
 //! timestamps.
 
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use base_abi::{DOS_ERR_INVALID_ARG, DosStatus};
+use base_abi::{MTOS_ERR_INVALID_ARG, MtStatus};
 use base_proto::STAT_NAME_MAX;
 
 use crate::vol::{SECTOR, le16, le32};
@@ -219,9 +219,9 @@ pub fn short_entry(sfn: &[u8; 11], attr: u8, first: u32, time: u16, date: u16) -
     e
 }
 
-/// A name a new file may have: no reserved DOS device name, no character
-/// DOS forbids, no trailing dot or space.
-pub fn check_name(name: &str) -> Result<(), DosStatus> {
+/// A name a new file may have: no reserved MtOS device name, no character
+/// MtOS forbids, no trailing dot or space.
+pub fn check_name(name: &str) -> Result<(), MtStatus> {
     let bad = name.is_empty()
         || name == "."
         || name == ".."
@@ -236,7 +236,7 @@ pub fn check_name(name: &str) -> Result<(), DosStatus> {
             && base.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("COM") || p.eq_ignore_ascii_case("LPT"))
             && matches!(base.as_bytes()[3], b'1'..=b'9'));
     if bad || device {
-        return Err(DOS_ERR_INVALID_ARG);
+        return Err(MTOS_ERR_INVALID_ARG);
     }
     Ok(())
 }

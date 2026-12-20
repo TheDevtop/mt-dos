@@ -105,12 +105,12 @@ pub fn split_roots() -> bool {
     true
 }
 
-// mtdos_enter(ttbr0, ttbr1, stack_top, info, entry, mair, tcr). Page-aligned;
+// mtos_enter(ttbr0, ttbr1, stack_top, info, entry, mair, tcr). Page-aligned;
 // the halt vectors share its page so the trampoline map covers both.
 global_asm!(
     ".balign 4096",
-    ".global mtdos_enter",
-    "mtdos_enter:",
+    ".global mtos_enter",
+    "mtos_enter:",
     "msr daifset, #0xf",
     "mrs x7, CurrentEL",
     "lsr x7, x7, #2",
@@ -130,7 +130,7 @@ global_asm!(
     "mov x7, #0x0800",
     "movk x7, #0x30d0, lsl #16",
     "msr sctlr_el1, x7",
-    "adr x7, mtdos_halt_vectors",
+    "adr x7, mtos_halt_vectors",
     "msr vbar_el1, x7",
     "mov x7, #0x3c5",
     "msr spsr_el2, x7",
@@ -165,7 +165,7 @@ global_asm!(
     "mov x30, xzr",
     "br x4",
     ".balign 2048",
-    "mtdos_halt_vectors:",
+    "mtos_halt_vectors:",
     ".rept 16",
     "wfe",
     "b .",
@@ -174,11 +174,11 @@ global_asm!(
 );
 
 unsafe extern "C" {
-    fn mtdos_enter(ttbr0: u64, ttbr1: u64, stack_top: u64, info: u64, entry: u64, mair: u64, tcr: u64) -> !;
+    fn mtos_enter(ttbr0: u64, ttbr1: u64, stack_top: u64, info: u64, entry: u64, mair: u64, tcr: u64) -> !;
 }
 
 pub fn enter_page() -> u64 {
-    mtdos_enter as *const () as u64 & !0xFFF
+    mtos_enter as *const () as u64 & !0xFFF
 }
 
 /// # Safety
@@ -187,7 +187,7 @@ pub fn enter_page() -> u64 {
 /// point of coherency (clean_range) in case the MMU starts off.
 pub unsafe fn enter(ttbr0: u64, ttbr1: u64, stack_top: u64, info: u64, entry: u64) -> ! {
     // SAFETY: forwarded from the caller.
-    unsafe { mtdos_enter(ttbr0, ttbr1, stack_top, info, entry, MAIR, TCR) }
+    unsafe { mtos_enter(ttbr0, ttbr1, stack_top, info, entry, MAIR, TCR) }
 }
 
 /// Cleans [base, base+len) to the point of coherency.

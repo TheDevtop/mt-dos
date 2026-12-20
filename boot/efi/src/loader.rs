@@ -1,6 +1,6 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Validates doskrnl.exe and lays it out in one physical span, relocated
+//! Validates mtoskrnl.exe and lays it out in one physical span, relocated
 //! for KERNEL_VIRT_BASE.
 
 use base_abi::MT_KIND_KRNL;
@@ -29,7 +29,7 @@ pub struct Kernel {
     pub nsegs: usize,
 }
 
-const BAD: u64 = base_abi::DOS_ERR_BAD_FORMAT as u64;
+const BAD: u64 = base_abi::MTOS_ERR_BAD_FORMAT as u64;
 
 pub fn load(mem: &Mem, file: &[u8]) -> Result<Kernel, Fail> {
     let elf = elf64::parse(file, arch::MACHINE, MT_KIND_KRNL).map_err(|e| ("not an MT_KIND_KRNL image", e as u64))?;

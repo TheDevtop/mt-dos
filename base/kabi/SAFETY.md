@@ -10,7 +10,7 @@ share this layout.
 ## Where
 
 Nowhere yet: the crate only declares types. Dereferencing the pointers is the
-job of `doskrnl-drv` (kernel side) and `sdk-kdrv` (driver side), each
+job of `mtoskrnl-drv` (kernel side) and `sdk-kdrv` (driver side), each
 under its own `SAFETY.md`.
 
 ## Invariants the users must keep
@@ -19,7 +19,7 @@ under its own `SAFETY.md`.
   `KDRV_ABI_VERSION`.
 - **Lifetime:** `ByteSlice` points at memory valid only for the duration of the
   call it is passed to. `HostApi` outlives the driver; `drv_ctx` lives until
-  `on_unload` returns `DOS_OK`.
+  `on_unload` returns `MTOS_OK`.
 - **IRQL:** callbacks run at the levels in the crate docs; an isr or dpc must
   not call into pageable memory or block.
 - **DMA/MMIO teardown:** everything obtained through `map_mmio` and `alloc_dma`

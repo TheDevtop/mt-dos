@@ -1,9 +1,9 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Phdr-only ELF64 validation (mtdos-design.md §7.3). Section headers are
+//! Phdr-only ELF64 validation (mtos-design.md §7.3). Section headers are
 //! never read, so stripped and unstripped images load the same.
 
-use base_abi::{DOS_ERR_BAD_FORMAT, DosStatus, MT_KIND_DLL, MT_KIND_EXE, MT_KIND_KRNL, MT_KIND_SYS, MT_NOTE_NAME};
+use base_abi::{MTOS_ERR_BAD_FORMAT, MtStatus, MT_KIND_DLL, MT_KIND_EXE, MT_KIND_KRNL, MT_KIND_SYS, MT_NOTE_NAME};
 
 pub const EM_X86_64: u16 = 62;
 pub const EM_AARCH64: u16 = 183;
@@ -151,10 +151,10 @@ impl<'a> Elf64<'a> {
     }
 }
 
-/// Validates bytes as an MT-DOS image for machine and returns its view if
-/// it carries an MT-DOS note of exactly kind.
-pub fn parse(bytes: &[u8], machine: u16, kind: u32) -> Result<Elf64<'_>, DosStatus> {
-    let bad = DOS_ERR_BAD_FORMAT;
+/// Validates bytes as an MtOS image for machine and returns its view if
+/// it carries an MtOS note of exactly kind.
+pub fn parse(bytes: &[u8], machine: u16, kind: u32) -> Result<Elf64<'_>, MtStatus> {
+    let bad = MTOS_ERR_BAD_FORMAT;
     // 1, 2: identity.
     if bytes.len() < EHDR_LEN || bytes[0..4] != [0x7f, b'E', b'L', b'F'] {
         return Err(bad);
@@ -217,7 +217,7 @@ pub fn parse(bytes: &[u8], machine: u16, kind: u32) -> Result<Elf64<'_>, DosStat
         return Err(bad);
     }
 
-    // 10: the MT-DOS note.
+    // 10: the MtOS note.
     let note = elf
         .segments()
         .filter(|p| p.p_type == PT_NOTE)
@@ -233,8 +233,8 @@ pub fn parse(bytes: &[u8], machine: u16, kind: u32) -> Result<Elf64<'_>, DosStat
 }
 
 // 5: one PT_LOAD against the file and every earlier PT_LOAD.
-fn check_load(elf: &Elf64, i: usize, p: &Phdr) -> Result<(), DosStatus> {
-    let bad = DOS_ERR_BAD_FORMAT;
+fn check_load(elf: &Elf64, i: usize, p: &Phdr) -> Result<(), MtStatus> {
+    let bad = MTOS_ERR_BAD_FORMAT;
     if p.p_filesz > p.p_memsz || file_range(elf.bytes, p.p_offset, p.p_filesz).is_none() {
         return Err(bad);
     }
@@ -261,22 +261,22 @@ fn check_load(elf: &Elf64, i: usize, p: &Phdr) -> Result<(), DosStatus> {
 }
 
 // 8: DT_RELA only.
-fn check_dynamic(d: &[u8]) -> Result<(), DosStatus> {
+fn check_dynamic(d: &[u8]) -> Result<(), MtStatus> {
     for e in d.chunks_exact(16) {
         let tag = u64_at(e, 0).unwrap_or(DT_NULL);
         let val = u64_at(e, 8).unwrap_or(0);
         match tag {
             DT_NULL => return Ok(()),
-            DT_REL | DT_RELR | DT_TEXTREL => return Err(DOS_ERR_BAD_FORMAT),
-            DT_FLAGS if val & DF_TEXTREL != 0 => return Err(DOS_ERR_BAD_FORMAT),
+            DT_REL | DT_RELR | DT_TEXTREL => return Err(MTOS_ERR_BAD_FORMAT),
+            DT_FLAGS if val & DF_TEXTREL != 0 => return Err(MTOS_ERR_BAD_FORMAT),
             _ => {}
         }
     }
     Ok(())
 }
 
-fn find_note(seg: &[u8], kind: u32) -> Result<Option<Note<'_>>, DosStatus> {
-    let bad = DOS_ERR_BAD_FORMAT;
+fn find_note(seg: &[u8], kind: u32) -> Result<Option<Note<'_>>, MtStatus> {
+    let bad = MTOS_ERR_BAD_FORMAT;
     let mut off = 0;
     while off < seg.len() {
         let namesz = u32_at(seg, off).ok_or(bad)? as usize;
@@ -295,8 +295,8 @@ fn find_note(seg: &[u8], kind: u32) -> Result<Option<Note<'_>>, DosStatus> {
     Ok(None)
 }
 
-fn decode_note(d: &[u8], kind: u32) -> Result<Note<'_>, DosStatus> {
-    let bad = DOS_ERR_BAD_FORMAT;
+fn decode_note(d: &[u8], kind: u32) -> Result<Note<'_>, MtStatus> {
+    let bad = MTOS_ERR_BAD_FORMAT;
     let w0 = u32_at(d, 0).ok_or(bad)?;
     match kind {
         MT_KIND_EXE => Ok(Note::Exe { abi_version: w0, flags: u32_at(d, 4).ok_or(bad)? }),
@@ -323,7 +323,7 @@ fn decode_note(d: &[u8], kind: u32) -> Result<Note<'_>, DosStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base_abi::DOS_ERR_BAD_FORMAT as BAD;
+    use base_abi::MTOS_ERR_BAD_FORMAT as BAD;
 
     const TEXT: u64 = 0x1000;
     const DATA: u64 = 0x2000;
@@ -363,10 +363,10 @@ mod tests {
 
         fn note(&mut self, kind: u32, desc: &[u8]) {
             let o = NOTE as usize;
-            self.put32(o, 7);
+            self.put32(o, 5);
             self.put32(o + 4, desc.len() as u32);
             self.put32(o + 8, kind);
-            self.b[o + 12..o + 19].copy_from_slice(b"MT-DOS\0");
+            self.b[o + 12..o + 17].copy_from_slice(b"MTOS\0");
             self.b[o + 20..o + 20 + desc.len()].copy_from_slice(desc);
         }
 

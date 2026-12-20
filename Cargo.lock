@@ -102,260 +102,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dosdll-dll"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "dosdll-ldr",
- "dosdll-rt",
- "dosdll-sys",
-]
-
-[[package]]
-name = "dosdll-ldr"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "base-rtl",
- "dosdll-rt",
- "dosdll-sys",
-]
-
-[[package]]
-name = "dosdll-rt"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "dosdll-sys",
-]
-
-[[package]]
-name = "dosdll-sys"
-version = "0.1.0"
-dependencies = [
- "base-abi",
-]
-
-[[package]]
-name = "doskrnl-drv"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "base-kabi",
- "base-proto",
- "base-rtl",
- "doskrnl-hal-core",
- "doskrnl-ke-ts",
- "doskrnl-ke-vm",
- "doskrnl-msg",
-]
-
-[[package]]
-name = "doskrnl-ex"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "base-bootabi",
- "base-proto",
- "doskrnl-drv",
- "doskrnl-hal-core",
- "doskrnl-hal-cpu-aarch64",
- "doskrnl-hal-cpu-amd64",
- "doskrnl-hal-fw-acpi",
- "doskrnl-hal-plat-vm",
- "doskrnl-ke-ts",
- "doskrnl-ke-vm",
- "doskrnl-mm",
- "doskrnl-msg",
- "doskrnl-ns",
- "doskrnl-ps",
- "doskrnl-sv-dev",
- "doskrnl-sv-env",
- "doskrnl-sv-net",
- "doskrnl-sv-pipe",
- "doskrnl-sv-proc",
- "doskrnl-sv-srv",
- "doskrnl-sv-vol",
-]
-
-[[package]]
-name = "doskrnl-hal-core"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "base-bootabi",
-]
-
-[[package]]
-name = "doskrnl-hal-cpu-aarch64"
-version = "0.1.0"
-
-[[package]]
-name = "doskrnl-hal-cpu-amd64"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "base-bootabi",
- "doskrnl-hal-core",
-]
-
-[[package]]
-name = "doskrnl-hal-fw-acpi"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "doskrnl-hal-core",
-]
-
-[[package]]
-name = "doskrnl-hal-fw-dt"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "base-bootabi",
- "base-rtl",
-]
-
-[[package]]
-name = "doskrnl-hal-plat-vm"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "base-bootabi",
- "doskrnl-hal-core",
-]
-
-[[package]]
-name = "doskrnl-ke-ts"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "doskrnl-hal-core",
- "doskrnl-ke-vm",
-]
-
-[[package]]
-name = "doskrnl-ke-vm"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "base-bootabi",
- "doskrnl-hal-core",
-]
-
-[[package]]
-name = "doskrnl-mm"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "doskrnl-hal-core",
- "doskrnl-ke-ts",
- "doskrnl-ke-vm",
-]
-
-[[package]]
-name = "doskrnl-msg"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "base-proto",
- "doskrnl-ke-ts",
-]
-
-[[package]]
-name = "doskrnl-ns"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "base-proto",
- "doskrnl-ke-ts",
- "doskrnl-msg",
-]
-
-[[package]]
-name = "doskrnl-ps"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "base-proto",
- "base-rtl",
- "doskrnl-hal-core",
- "doskrnl-ke-ts",
- "doskrnl-mm",
- "doskrnl-ns",
-]
-
-[[package]]
-name = "doskrnl-sv-dev"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "base-proto",
- "doskrnl-hal-core",
- "doskrnl-msg",
-]
-
-[[package]]
-name = "doskrnl-sv-env"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "base-proto",
- "doskrnl-msg",
-]
-
-[[package]]
-name = "doskrnl-sv-net"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "base-proto",
- "doskrnl-ke-ts",
- "doskrnl-msg",
- "smoltcp",
-]
-
-[[package]]
-name = "doskrnl-sv-pipe"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "base-proto",
- "doskrnl-msg",
-]
-
-[[package]]
-name = "doskrnl-sv-proc"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "base-proto",
- "doskrnl-ke-ts",
- "doskrnl-msg",
- "doskrnl-ps",
-]
-
-[[package]]
-name = "doskrnl-sv-srv"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "base-proto",
- "doskrnl-msg",
-]
-
-[[package]]
-name = "doskrnl-sv-vol"
-version = "0.1.0"
-dependencies = [
- "base-abi",
- "base-proto",
- "doskrnl-ke-ts",
- "doskrnl-msg",
- "doskrnl-ns",
-]
-
-[[package]]
 name = "hash32"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -379,6 +125,260 @@ name = "managed"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
+
+[[package]]
+name = "mtdll-dll"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "mtdll-ldr",
+ "mtdll-rt",
+ "mtdll-sys",
+]
+
+[[package]]
+name = "mtdll-ldr"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-rtl",
+ "mtdll-rt",
+ "mtdll-sys",
+]
+
+[[package]]
+name = "mtdll-rt"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "mtdll-sys",
+]
+
+[[package]]
+name = "mtdll-sys"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+]
+
+[[package]]
+name = "mtoskrnl-drv"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-kabi",
+ "base-proto",
+ "base-rtl",
+ "mtoskrnl-hal-core",
+ "mtoskrnl-ke-ts",
+ "mtoskrnl-ke-vm",
+ "mtoskrnl-msg",
+]
+
+[[package]]
+name = "mtoskrnl-ex"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-bootabi",
+ "base-proto",
+ "mtoskrnl-drv",
+ "mtoskrnl-hal-core",
+ "mtoskrnl-hal-cpu-aarch64",
+ "mtoskrnl-hal-cpu-amd64",
+ "mtoskrnl-hal-fw-acpi",
+ "mtoskrnl-hal-plat-vm",
+ "mtoskrnl-ke-ts",
+ "mtoskrnl-ke-vm",
+ "mtoskrnl-mm",
+ "mtoskrnl-msg",
+ "mtoskrnl-ns",
+ "mtoskrnl-ps",
+ "mtoskrnl-sv-dev",
+ "mtoskrnl-sv-env",
+ "mtoskrnl-sv-net",
+ "mtoskrnl-sv-pipe",
+ "mtoskrnl-sv-proc",
+ "mtoskrnl-sv-srv",
+ "mtoskrnl-sv-vol",
+]
+
+[[package]]
+name = "mtoskrnl-hal-core"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-bootabi",
+]
+
+[[package]]
+name = "mtoskrnl-hal-cpu-aarch64"
+version = "0.1.0"
+
+[[package]]
+name = "mtoskrnl-hal-cpu-amd64"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-bootabi",
+ "mtoskrnl-hal-core",
+]
+
+[[package]]
+name = "mtoskrnl-hal-fw-acpi"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "mtoskrnl-hal-core",
+]
+
+[[package]]
+name = "mtoskrnl-hal-fw-dt"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-bootabi",
+ "base-rtl",
+]
+
+[[package]]
+name = "mtoskrnl-hal-plat-vm"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-bootabi",
+ "mtoskrnl-hal-core",
+]
+
+[[package]]
+name = "mtoskrnl-ke-ts"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "mtoskrnl-hal-core",
+ "mtoskrnl-ke-vm",
+]
+
+[[package]]
+name = "mtoskrnl-ke-vm"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-bootabi",
+ "mtoskrnl-hal-core",
+]
+
+[[package]]
+name = "mtoskrnl-mm"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "mtoskrnl-hal-core",
+ "mtoskrnl-ke-ts",
+ "mtoskrnl-ke-vm",
+]
+
+[[package]]
+name = "mtoskrnl-msg"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "mtoskrnl-ke-ts",
+]
+
+[[package]]
+name = "mtoskrnl-ns"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "mtoskrnl-ke-ts",
+ "mtoskrnl-msg",
+]
+
+[[package]]
+name = "mtoskrnl-ps"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "base-rtl",
+ "mtoskrnl-hal-core",
+ "mtoskrnl-ke-ts",
+ "mtoskrnl-mm",
+ "mtoskrnl-ns",
+]
+
+[[package]]
+name = "mtoskrnl-sv-dev"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "mtoskrnl-hal-core",
+ "mtoskrnl-msg",
+]
+
+[[package]]
+name = "mtoskrnl-sv-env"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "mtoskrnl-msg",
+]
+
+[[package]]
+name = "mtoskrnl-sv-net"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "mtoskrnl-ke-ts",
+ "mtoskrnl-msg",
+ "smoltcp",
+]
+
+[[package]]
+name = "mtoskrnl-sv-pipe"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "mtoskrnl-msg",
+]
+
+[[package]]
+name = "mtoskrnl-sv-proc"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "mtoskrnl-ke-ts",
+ "mtoskrnl-msg",
+ "mtoskrnl-ps",
+]
+
+[[package]]
+name = "mtoskrnl-sv-srv"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "mtoskrnl-msg",
+]
+
+[[package]]
+name = "mtoskrnl-sv-vol"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "mtoskrnl-ke-ts",
+ "mtoskrnl-msg",
+ "mtoskrnl-ns",
+]
 
 [[package]]
 name = "proc-macro2"

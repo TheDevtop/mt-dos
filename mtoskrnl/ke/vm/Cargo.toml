@@ -1,0 +1,9 @@
+[package]
+name = "mtoskrnl-ke-vm"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+base-abi = { path = "../../../base/abi" }
+base-bootabi = { path = "../../../base/bootabi" }
+mtoskrnl-hal-core = { path = "../../hal/core" }

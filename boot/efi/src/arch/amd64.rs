@@ -99,12 +99,12 @@ pub fn split_roots() -> bool {
     false
 }
 
-// mtdos_enter(root, unused, stack_top, info, entry): switch to the kernel's
+// mtos_enter(root, unused, stack_top, info, entry): switch to the kernel's
 // tables and jump. Page-aligned so the identity map of one page covers it.
 global_asm!(
     ".balign 4096",
-    ".global mtdos_enter",
-    "mtdos_enter:",
+    ".global mtos_enter",
+    "mtos_enter:",
     "mov cr3, rdi",
     "mov rsp, rdx",
     "mov rdi, rcx",
@@ -115,11 +115,11 @@ global_asm!(
 
 // The UEFI target's "C" ABI is Microsoft x64; the stub is written for SysV.
 unsafe extern "sysv64" {
-    fn mtdos_enter(root: u64, _root1: u64, stack_top: u64, info: u64, entry: u64) -> !;
+    fn mtos_enter(root: u64, _root1: u64, stack_top: u64, info: u64, entry: u64) -> !;
 }
 
 pub fn enter_page() -> u64 {
-    mtdos_enter as *const () as u64 & !0xFFF
+    mtos_enter as *const () as u64 & !0xFFF
 }
 
 /// # Safety
@@ -134,7 +134,7 @@ pub unsafe fn enter(root: u64, _root1: u64, stack_top: u64, info: u64, entry: u6
         asm!("rdmsr", in("ecx") 0xC000_0080u32, out("eax") lo, out("edx") hi, options(nomem, nostack));
         asm!("wrmsr", in("ecx") 0xC000_0080u32, in("eax") lo | 1 << 11, in("edx") hi, options(nomem, nostack));
         asm!("mov {t}, cr0", "or {t}, {wp}", "mov cr0, {t}", t = out(reg) _, wp = const 1u64 << 16, options(nomem, nostack));
-        mtdos_enter(root, 0, stack_top, info, entry)
+        mtos_enter(root, 0, stack_top, info, entry)
     }
 }
 

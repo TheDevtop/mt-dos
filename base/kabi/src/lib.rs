@@ -1,6 +1,6 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Stable C ABI between doskrnl-drv and Ring 0 sys-*.sys drivers.
+//! Stable C ABI between mtoskrnl-drv and Ring 0 sys-*.sys drivers.
 //!
 //! IRQL contract:
 //! - DriverVtable on_msg, on_flush, on_reply and on_unload run at Passive
@@ -9,8 +9,8 @@
 //!   may block or touch pageable pool.
 //! - HostApi::reply_msg may be called at Passive or Dispatch.
 //!
-//! Every u32 return is a DosStatus. Port I/O returns DOS_ERR_UNSUPPORTED on
-//! aarch64 and DOS_ERR_ACCESS for ports outside the driver's allowlist.
+//! Every u32 return is a MtStatus. Port I/O returns MTOS_ERR_UNSUPPORTED on
+//! aarch64 and MTOS_ERR_ACCESS for ports outside the driver's allowlist.
 
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -19,7 +19,7 @@
 
 use core::ffi::c_void;
 
-pub use base_abi::DosStatus;
+pub use base_abi::MtStatus;
 
 pub const KDRV_ABI_VERSION: u32 = 1;
 

@@ -14,7 +14,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use base_abi::{DOS_CAP_ALL, DOS_ERR_NOT_FOUND, DOS_NS_COPY, DosStatus};
+use base_abi::{MTOS_CAP_ALL, MTOS_ERR_NOT_FOUND, MTOS_NS_COPY, MtStatus};
 use sdk_std::{ORDWR, OREAD, Process, QID_FILE, println};
 
 sdk_std::exe!(main);
@@ -40,7 +40,7 @@ fn check(what: &str, ok: bool) -> Result<(), String> {
     if ok { Ok(()) } else { Err(format!("{what} failed")) }
 }
 
-fn e(what: &'static str) -> impl Fn(DosStatus) -> String {
+fn e(what: &'static str) -> impl Fn(MtStatus) -> String {
     move |s| format!("{what}: error {s}")
 }
 
@@ -48,7 +48,7 @@ fn run(args: &[&str]) -> Result<(), String> {
     check("args", args.len() == 1 && args[0].ends_with("stdtest.exe"))?;
 
     let readme = sdk_std::open("C:\\README.TXT", OREAD).map_err(e("open"))?;
-    check("read", readme.read_to_end().map_err(e("read"))? == b"Welcome to MT-DOS.\n")?;
+    check("read", readme.read_to_end().map_err(e("read"))? == b"Welcome to MTOS.\n")?;
     check("stat", !readme.stat().map_err(e("stat"))?.is_empty())?;
     drop(readme);
 
@@ -58,10 +58,10 @@ fn run(args: &[&str]) -> Result<(), String> {
     f.write_all(0, b"abc").map_err(e("write"))?;
     check("read back", f.read_to_end().map_err(e("read back"))? == b"abc")?;
     f.remove().map_err(e("remove"))?;
-    check("removed", sdk_std::walk("C:\\Home\\stdtest.txt").err() == Some(DOS_ERR_NOT_FOUND))?;
+    check("removed", sdk_std::walk("C:\\Home\\stdtest.txt").err() == Some(MTOS_ERR_NOT_FOUND))?;
 
-    sdk_std::set_cwd("C:\\DOS").map_err(e("set_cwd"))?;
-    check("cwd", sdk_std::cwd().map_err(e("cwd"))? == "C:\\DOS")?;
+    sdk_std::set_cwd("C:\\MTOS").map_err(e("set_cwd"))?;
+    check("cwd", sdk_std::cwd().map_err(e("cwd"))? == "C:\\MTOS")?;
     let exe = sdk_std::open("Programs\\stdtest.exe", OREAD).map_err(e("relative open"))?;
 
     let (a, b) = sdk_std::pipe().map_err(e("pipe"))?;
@@ -71,7 +71,7 @@ fn run(args: &[&str]) -> Result<(), String> {
     check("pipe", &buf[..n] == b"ping")?;
 
     let stdio = [sdk_std::stdin(), sdk_std::stdout(), sdk_std::stderr()];
-    let p = Process::spawn(&exe, &["stdtest.exe", "child"], stdio, DOS_NS_COPY, DOS_CAP_ALL).map_err(e("spawn"))?;
+    let p = Process::spawn(&exe, &["stdtest.exe", "child"], stdio, MTOS_NS_COPY, MTOS_CAP_ALL).map_err(e("spawn"))?;
     check("wait", p.wait().map_err(e("wait"))? == 7)?;
 
     let v: Vec<u32> = (0..1000).collect();
