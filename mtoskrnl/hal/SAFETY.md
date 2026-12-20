@@ -26,6 +26,8 @@ console in `static mut`s and draws on the GOP framebuffer.
   `# Safety` sections say.
 - **Firmware tables:** the MADT and the DTB are read through the HHDM in
   `init`, before `vm::init` reclaims boot-time memory; only plain values
-  are kept from them.
+  are kept from them. `dt_devices` reads the DTB again later: it is the
+  bootloader's copy, `FirmwareData`, which the kernel never frees or
+  writes.
 - **Interrupt controllers:** mapped through the caller's `map` once and
   kept for good; the CPU crate owns every access afterwards.

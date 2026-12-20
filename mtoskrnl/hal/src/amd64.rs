@@ -3,12 +3,13 @@
 //! amd64 under ACPI: the IOAPIC from the MADT, ISA IRQs through its
 //! interrupt source overrides.
 
+use alloc::vec::Vec;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use base_abi::{MTOS_ERR_INVALID_ARG, MTOS_ERR_UNSUPPORTED, MtStatus};
 use base_bootabi::BootInfo;
-use mtoskrnl_hal_core::{DmaConstraints, EarlyConsole, HalPlatform, PhysAddr, VirtAddr, set_platform};
+use mtoskrnl_hal_core::{DmaConstraints, DtDevice, EarlyConsole, HalPlatform, PhysAddr, VirtAddr, set_platform};
 use mtoskrnl_hal_cpu_amd64 as cpu;
 use mtoskrnl_hal_plat_vm::Console;
 
@@ -176,4 +177,9 @@ pub fn unroute_irq(irq: u32) {
     if let Some(a) = ISA.get(irq as usize) {
         cpu::ioapic_mask(a.load(Ordering::Relaxed) as u32);
     }
+}
+
+/// A PC has no device tree.
+pub fn dt_devices() -> Vec<DtDevice> {
+    Vec::new()
 }

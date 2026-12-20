@@ -112,6 +112,7 @@ fn servers() -> Result<Namespace, MtStatus> {
         ("\\dev", mtoskrnl_sv_dev::endpoint()),
         ("\\net", mtoskrnl_sv_net::endpoint()),
         ("\\dev\\kdrv", mtoskrnl_drv::kdrv_endpoint()),
+        ("\\dev\\dt", mtoskrnl_sv_dt::endpoint()),
     ];
     for (path, ep) in others {
         ns.mount(msg::open_channel(ep)?, path, MTOS_BIND_REPLACE, b"")?;
@@ -355,6 +356,9 @@ pub fn run(info: &'static BootInfo) {
 
     // Phase 1.
     mtoskrnl_sv_dev::set_console(con);
+    let dt = hal::dt_devices();
+    mtoskrnl_sv_dt::set(&dt);
+    let _ = writeln!(o, "dt: {} devices", dt.len());
     ps::set_process_hook(&HOOKS);
     if let Err(e) = mtoskrnl_drv::init(&PUBLISHER, &ROUTER, drv_log) {
         let _ = writeln!(o, "drv: error {e}");

@@ -193,6 +193,7 @@ dependencies = [
  "mtoskrnl-ns",
  "mtoskrnl-ps",
  "mtoskrnl-sv-dev",
+ "mtoskrnl-sv-dt",
  "mtoskrnl-sv-env",
  "mtoskrnl-sv-net",
  "mtoskrnl-sv-pipe",
@@ -258,6 +259,7 @@ dependencies = [
  "base-abi",
  "base-bootabi",
  "base-rtl",
+ "mtoskrnl-hal-core",
 ]
 
 [[package]]
@@ -342,6 +344,16 @@ dependencies = [
 
 [[package]]
 name = "mtoskrnl-sv-dev"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "mtoskrnl-hal-core",
+ "mtoskrnl-msg",
+]
+
+[[package]]
+name = "mtoskrnl-sv-dt"
 version = "0.1.0"
 dependencies = [
  "base-abi",

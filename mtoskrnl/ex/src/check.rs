@@ -407,6 +407,40 @@ fn dev_ok(boot: &Namespace) -> Result<bool, MtStatus> {
     Ok(zero && null && line == b"typed\n")
 }
 
+// \dev\dt lists what the HAL found and, where that is anything, the
+// console UART among it, with its compatible and interrupts.
+fn dt_ok(boot: &Namespace, info: &BootInfo) -> Result<bool, MtStatus> {
+    let mut n = boot.child(ClientId(5), MTOS_NS_COPY)?;
+    let (f, _) = n.walk("\\dev\\dt")?;
+    n.open(f, OREAD)?;
+    let mut d = Vec::new();
+    loop {
+        let b = n.read(f, d.len() as u64, 512)?;
+        if b.is_empty() {
+            break;
+        }
+        d.extend_from_slice(&b);
+    }
+    n.clunk(f)?;
+    let all = names(&d)?;
+    if all.len() != hal::dt_devices().len() {
+        return Ok(false);
+    }
+    if all.is_empty() {
+        return Ok(true);
+    }
+    let uart = format!("{:#x} ", info.early_uart_phys);
+    for d in all {
+        if !read_file(&mut n, &format!("\\dev\\dt\\{d}\\reg"))?.starts_with(uart.as_bytes()) {
+            continue;
+        }
+        let c = read_file(&mut n, &format!("\\dev\\dt\\{d}\\compatible"))?;
+        let i = read_file(&mut n, &format!("\\dev\\dt\\{d}\\interrupts"))?;
+        return Ok(!c.is_empty() && !i.is_empty());
+    }
+    Ok(false)
+}
+
 fn pipe_ok(boot: &Namespace) -> Result<bool, MtStatus> {
     let mut n = boot.child(ClientId(6), MTOS_NS_COPY)?;
     let (a, b) = syscall::pipe(&mut n)?;
@@ -729,6 +763,14 @@ pub fn run(o: &mut impl Write, boot: &Namespace, info: &BootInfo) {
             r => {
                 let _ = writeln!(o, "sv: {name} {r:?}");
             }
+        }
+    }
+    match dt_ok(boot, info) {
+        Ok(true) => {
+            let _ = writeln!(o, "sv: dt ok");
+        }
+        r => {
+            let _ = writeln!(o, "sv: dt {r:?}");
         }
     }
     match drv_ok(boot, info) {

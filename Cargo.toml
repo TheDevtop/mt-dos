@@ -36,6 +36,7 @@ members = [
     "mtoskrnl/sv/proc",
     "mtoskrnl/sv/srv",
     "mtoskrnl/sv/vol",
+    "mtoskrnl/sv/dt",
     "sdk/kdrv",
     "sdk/std",
     "sdk/toml",

@@ -202,6 +202,14 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     if cfg!(target_arch = "aarch64") && dtb_phys == 0 {
         fail(&mut log, "firmware tables", ("no device tree", 0));
     }
+    // The kernel reads the device tree after it frees boot memory, where
+    // the firmware may have put it: it gets a copy marked firmware data.
+    let dt = dtb(dtb_phys).map(|b| {
+        let mut p = mem.alloc(b.len() as u64).unwrap_or_else(|e| fail(&mut log, "copy device tree", e));
+        p.slice_mut()[..b.len()].copy_from_slice(b);
+        p
+    });
+    let dtb_phys = dt.as_ref().map_or(0, |p| p.phys);
     arch::check().unwrap_or_else(|e| fail(&mut log, "check cpu", e));
     let _ = writeln!(log, "kernel {:#x} bytes, entry {:#x}; boot.bnd {} entries", kernel.image.len, kernel.entry, nbnd);
 
@@ -225,6 +233,11 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         Known { start: bnd.phys, end: bnd.phys + bnd.len.next_multiple_of(PAGE), kind: BootMemoryKind::BootBundle },
         Known { start: pool.phys, end: pool.phys + pool.len, kind: BootMemoryKind::PageTables },
         Known { start: info.phys, end: info.phys + info.len, kind: BootMemoryKind::FirmwareData },
+        dt.as_ref().map_or(Known { start: 0, end: 0, kind: BootMemoryKind::FirmwareData }, |p| Known {
+            start: p.phys,
+            end: p.phys + p.len,
+            kind: BootMemoryKind::FirmwareData,
+        }),
     ];
     known.sort_unstable_by_key(|k| k.start);
     let rphys = info.phys + size_of::<BootInfo>() as u64;

@@ -161,7 +161,7 @@ A single GPT FAT32 partition serves as both the UEFI ESP and `C:\` in M1/M2 (giv
      * `EfiACPIReclaimMemory` -> `FirmwareData`
      * `EfiACPIMemoryNVS`, `EfiRuntimeServicesCode`, `EfiRuntimeServicesData` -> `FirmwareRuntime`
      * `EfiMemoryMappedIO`, `EfiMemoryMappedIOPortSpace`, `EfiUnusableMemory`, `EfiPalCode` -> `Reserved`
-     * `EfiLoaderData` -> split explicitly to tag exact sub-ranges as `BootBundle`, `KernelImage` (kernel span **and the boot stack**, so Phase 0 cannot reclaim the stack it runs on), `PageTables`, and `FirmwareData` (`BootInfo`, normalized memmap, DTB copy if needed); remainder becomes `BootReclaimable`.
+     * `EfiLoaderData` -> split explicitly to tag exact sub-ranges as `BootBundle`, `KernelImage` (kernel span **and the boot stack**, so Phase 0 cannot reclaim the stack it runs on), `PageTables`, and `FirmwareData` (`BootInfo` and, on `aarch64`, the loader's copy of the DTB) (`BootInfo`, normalized memmap, DTB copy if needed); remainder becomes `BootReclaimable`.
    * Build fresh higher-half page tables mapping:
      * `mtoskrnl.exe` `PT_LOAD` segments with strict $\text{W} \oplus \text{X}$ (`RX`, `R`, `RW`) and unmapped guard pages.
      * Higher-half direct map (`HHDM`) covering **RAM only** (Normal Write-Back cacheable).
@@ -265,7 +265,7 @@ pub struct BootInfo { // 176 bytes, 8-byte aligned, zero implicit padding
     pub hhdm_offset: u64,           // Virtual base of RAM-only direct physical map
 
     pub acpi_rsdp_phys: u64,        // 0 if absent
-    pub dtb_phys: u64,              // 0 if absent
+    pub dtb_phys: u64,              // the loader's copy (FirmwareData); 0 if absent
 
     pub boot_bundle_phys: u64,      // Physical start of MTDB boot.bnd (4 KiB aligned)
     pub boot_bundle_len: u64,       // Total byte size of boot.bnd
@@ -308,6 +308,7 @@ Uncompressed little-endian archive packed by `xtask`:
 * **MMU & Attributes:** Validate `ID_AA64MMFR0_EL1.TGran4` (4 KiB granule supported) and `PARange`. Configure `MAIR_EL1` (Normal Write-Back RAM vs. Normal Non-Cacheable / Device-nGnRnE MMIO), `TCR_EL1`, `TTBR1_EL1` (higher-half `mtoskrnl.exe` with `UXN`/`PXN` + RAM-only HHDM + **separate MMIO region** for framebuffer & UART), and temporary `TTBR0_EL1` identity trampoline.
 * **Cache Coherency:** Clean D-cache lines for `mtoskrnl.exe`, `BootInfo`, `boot.bnd`, and page tables to Point of Unification; `ic iallu`; `tlbi vmalle1`; `dsb sy; isb`.
 * **Entry ABI:** `x0` = HHDM pointer to `BootInfo`; `sp` = 16-byte-aligned top of 128 KiB (256 KiB debug) kernel boot stack with guard page below.
+* **Device Tree Copy:** Before `ExitBootServices` the loader copies the firmware's DTB into its own pages, tagged `FirmwareData` in the memory map, and passes that copy as `dtb_phys`: the firmware may leave the DTB in boot-services memory, which the kernel frees, and the kernel reads the tree again in Phase 1 (`\dev\dt`).
 * **Early Serial Discovery (31A):** Parse DTB via `base_rtl::fdt` (`#![forbid(unsafe_code)]`) to discover `Pl011` (`arm,pl011`) or `MiniUart` (`brcm,bcm2835-aux-uart`): `/chosen` `stdout-path` if it names one, else the first in the tree. Its `reg` is translated through the buses' `ranges` (`base_rtl::fdt::translate`): the Pi's UARTs sit at bus addresses `0x7e...`, seen by the CPU at `0xfe...`. The UART is used as the firmware set it up (`early_uart_baud = 0`): PL011 waits on `FR.TXFF`, the Mini UART on `AUX_MU_LSR` bit 5 (transmitter empty). Zero hardcoded board addresses.
 * **Raspberry Pi 4 / 400 firmware:** the Pi UEFI firmware on the microSD card must hand over a device tree (Advanced Configuration: System Table Selection `DeviceTree` or `ACPI+DeviceTree`); it starts the loader at EL2 from `\EFI\BOOT\BOOTAA64.EFI` on the USB 3 SSD. `cargo xtask test-qemu -a` boots the same way: AAVMF at EL2 (`virt,virtualization=on`, `cortex-a72`) with only a device tree (`acpi=off`).
 

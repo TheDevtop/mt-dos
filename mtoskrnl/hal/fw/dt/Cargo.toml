@@ -7,3 +7,4 @@ edition.workspace = true
 base-abi = { path = "../../../../base/abi" }
 base-bootabi = { path = "../../../../base/bootabi" }
 base-rtl = { path = "../../../../base/rtl" }
+mtoskrnl-hal-core = { path = "../../core" }

@@ -23,6 +23,7 @@ mtoskrnl-ns = { path = "../ns" }
 mtoskrnl-ps = { path = "../ps" }
 mtoskrnl-mm = { path = "../mm" }
 mtoskrnl-sv-dev = { path = "../sv/dev" }
+mtoskrnl-sv-dt = { path = "../sv/dt" }
 mtoskrnl-sv-env = { path = "../sv/env" }
 mtoskrnl-sv-net = { path = "../sv/net" }
 mtoskrnl-sv-pipe = { path = "../sv/pipe" }

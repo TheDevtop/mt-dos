@@ -3,12 +3,13 @@
 //! aarch64 under a device tree: the GICv2 it names, PSCI, and the board:
 //! a Raspberry Pi 4 / 400 (BCM2711) or else QEMU virt.
 
+use alloc::vec::Vec;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use base_abi::{MTOS_ERR_NOT_FOUND, MTOS_ERR_UNSUPPORTED, MtStatus};
 use base_bootabi::{BootInfo, EarlyUartKind, MMIO_BASE};
-use mtoskrnl_hal_core::{DmaConstraints, EarlyConsole, HalPlatform, PhysAddr, VirtAddr, set_platform};
+use mtoskrnl_hal_core::{DmaConstraints, DtDevice, EarlyConsole, HalPlatform, PhysAddr, VirtAddr, set_platform};
 use mtoskrnl_hal_cpu_aarch64::{self as cpu, Psci, paging};
 use mtoskrnl_hal_plat_rpi::{self as rpi, MiniUart, Rpi};
 use mtoskrnl_hal_plat_vm::Console;
@@ -22,6 +23,8 @@ pub const R_RELATIVE: u32 = 1027;
 // The GIC distributor and CPU interface, from the device tree.
 static GICD: AtomicU64 = AtomicU64::new(0);
 static GICC: AtomicU64 = AtomicU64::new(0);
+// The device tree: the bootloader's copy, which nothing frees.
+static DTB: AtomicU64 = AtomicU64::new(0);
 // The PSCI conduit: 0 none, 1 smc, 2 hvc.
 static PSCI: AtomicU8 = AtomicU8::new(0);
 // Written once each, with interrupts off: by init, then init_platform.
@@ -105,9 +108,10 @@ pub unsafe fn init(info: &BootInfo, o: &mut dyn Write) -> Result<(), MtStatus> {
     // SAFETY: forwarded from the caller.
     unsafe { cpu::init() };
     let _ = writeln!(o, "hal: vectors ok");
-    // SAFETY: the DTB is firmware RAM, which the bootloader maps in the
-    // HHDM, and nothing reclaims it before vm::init, after this.
+    // SAFETY: the DTB is the bootloader's copy, firmware data mapped in the
+    // HHDM that nothing frees or writes.
     let t = unsafe { mtoskrnl_hal_fw_dt::from_hhdm(info.dtb_phys, info.hhdm_offset) }?;
+    DTB.store(info.dtb_phys, Ordering::Relaxed);
     let (d, c) = mtoskrnl_hal_fw_dt::gic(&t).ok_or(MTOS_ERR_NOT_FOUND)?;
     GICD.store(d, Ordering::Relaxed);
     GICC.store(c, Ordering::Relaxed);
@@ -201,4 +205,18 @@ pub fn route_irq(irq: u32, slot: usize) -> Result<(), MtStatus> {
 
 pub fn unroute_irq(irq: u32) {
     cpu::gic_mask(irq);
+}
+
+/// The device tree's enabled devices; empty before init. Uses the heap.
+pub fn dt_devices() -> Vec<DtDevice> {
+    let phys = DTB.load(Ordering::Relaxed);
+    if phys == 0 {
+        return Vec::new();
+    }
+    // SAFETY: init parsed the DTB there; the bootloader's copy is firmware
+    // data in the HHDM, never freed or written.
+    match unsafe { mtoskrnl_hal_fw_dt::from_hhdm(phys, base_bootabi::HHDM_BASE) } {
+        Ok(t) => mtoskrnl_hal_fw_dt::devices(&t),
+        Err(_) => Vec::new(),
+    }
 }

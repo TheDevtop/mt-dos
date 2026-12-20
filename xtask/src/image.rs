@@ -287,7 +287,7 @@ const README: &str = "Welcome to MTOS.\n";
 const KEYS: &str = "sendkey h\nsendkey i\nsendkey ret\n";
 
 // What the boot must print, in order, up to sm.exe.
-const EXPECT: [&str; 32] = [
+const EXPECT: [&str; 33] = [
     "MTOS boot ok",
     "mtoskrnl ok",
     "hal: gdt idt ok",
@@ -314,6 +314,7 @@ const EXPECT: [&str; 32] = [
     "sv: env vol ok",
     "sv: proc ok",
     "sv: net ok",
+    "sv: dt ok",
     "drv: load unload ok",
     "drv: virtio-blk ok",
     "drv: fat ok",
@@ -323,7 +324,7 @@ const EXPECT: [&str; 32] = [
 ];
 
 // What the aarch64 boot must print: its checks up to the first driver.
-const EXPECT_AARCH64: [&str; 27] = [
+const EXPECT_AARCH64: [&str; 29] = [
     "MTOS boot ok",
     "mtoskrnl ok",
     "hal: vectors ok",
@@ -331,6 +332,7 @@ const EXPECT_AARCH64: [&str; 27] = [
     "mem: ",
     "vm: ",
     "ts: timer ",
+    "dt: ",
     "hal: user copy fixup ok",
     "hal: paging ok",
     "vm: heap ok",
@@ -350,6 +352,7 @@ const EXPECT_AARCH64: [&str; 27] = [
     "sv: env vol ok",
     "sv: proc ok",
     "sv: net ok",
+    "sv: dt ok",
     "drv: load unload ok",
 ];
 

@@ -41,6 +41,7 @@ const KRNL: &[&str] = &[
     "mtoskrnl-sv-env",
     "mtoskrnl-sv-vol",
     "mtoskrnl-sv-dev",
+    "mtoskrnl-sv-dt",
     "mtoskrnl-sv-pipe",
     "mtoskrnl-sv-net",
 ];
@@ -116,6 +117,7 @@ const DAG: &[(&str, &[&str])] = &[
     ("mtoskrnl-sv-env", &["mtoskrnl-msg", "base-proto", "mtoskrnl-ke-ts", "base-abi"]),
     ("mtoskrnl-sv-vol", &["mtoskrnl-ns", "mtoskrnl-msg", "base-proto", "mtoskrnl-ke-ts", "base-abi"]),
     ("mtoskrnl-sv-dev", &["mtoskrnl-msg", "base-proto", "mtoskrnl-ke-ts", "mtoskrnl-hal-core", "base-abi"]),
+    ("mtoskrnl-sv-dt", &["mtoskrnl-msg", "base-proto", "mtoskrnl-hal-core", "base-abi"]),
     (
         "mtoskrnl-sv-pipe",
         &["mtoskrnl-msg", "base-proto", "base-ring", "mtoskrnl-ke-vm", "mtoskrnl-ke-ts", "base-abi"],
@@ -158,6 +160,7 @@ const FORBID: &[&str] = &[
     "mtoskrnl-sv-env",
     "mtoskrnl-sv-vol",
     "mtoskrnl-sv-dev",
+    "mtoskrnl-sv-dt",
     "mtoskrnl-sv-pipe",
     "mtoskrnl-sv-net",
     "sdk-toml",

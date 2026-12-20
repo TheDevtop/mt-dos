@@ -5,6 +5,10 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![deny(clippy::missing_safety_doc)]
 
+extern crate alloc;
+
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
@@ -279,6 +283,29 @@ pub trait EarlyConsole: Sync {
             self.write_byte(b);
         }
     }
+}
+
+/// An enabled device-tree node that has a compatible.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DtDevice {
+    /// Its absolute path, e.g. "/soc/serial@7e215040".
+    pub path: String,
+    /// Most specific first.
+    pub compatible: Vec<String>,
+    /// CPU-physical address and length of each reg window that reaches
+    /// the CPU's address space.
+    pub reg: Vec<(u64, u64)>,
+    /// Those of its interrupts that go to the GIC.
+    pub interrupts: Vec<DtIrq>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DtIrq {
+    /// The GIC INTID: an SPI's number + 32, a PPI's + 16.
+    pub intid: u32,
+    /// The trigger: 1 edge rising, 2 edge falling, 4 level high, 8 level
+    /// low.
+    pub flags: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -165,6 +165,7 @@ mtoskrnl/                        # Kernel workspace -> outputs mtoskrnl.exe
     env/      (mtoskrnl-sv-env)     # Layer 3: \env\ environment variables
     vol/      (mtoskrnl-sv-vol)     # Layer 3: \vol\ mounted drive letter list
     dev/      (mtoskrnl-sv-dev)     # Layer 3: \dev\ base (null, zero, cons, kdrv/ctl)
+    dt/       (mtoskrnl-sv-dt)      # Layer 3: \dev\dt\ device-tree devices (read-only)
     pipe/     (mtoskrnl-sv-pipe)    # Layer 3: \pipe\ full-duplex pipes
     net/      (mtoskrnl-sv-net)     # Layer 3: \net\ TCP/IP stack (Option Y: smoltcp)
   ps/         (mtoskrnl-ps)          # Layer 2: processes, threads, caps, ns inheritance
@@ -225,7 +226,6 @@ drv/                            # EXCLUDED out-of-tree workspace
     net/vnet/ (sys-virtio-net)  # Optional Ring 0 NIC
     net/genet/(sys-bcmgenet)    # Optional Ring 0 RPi 4 NIC
     bus/pci/  (sys-pci)
-    bus/dt/   (sys-dt)
     bus/xhci/ (sys-xhci)        # M2: xHCI -> \srv\usb0 (Pi VL805)
   usr/                          # Ring 3 ELF64 udrv-*.exe driver servers (M2+)
     fs/{exfat,iso}/
@@ -292,6 +292,7 @@ Specified in full by `fsdir-design.md`.
 | **3** | `mtoskrnl-sv-env` | `mtoskrnl/sv/env` | `mtoskrnl-msg`, `base-proto`, `mtoskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
 | **3** | `mtoskrnl-sv-vol` | `mtoskrnl/sv/vol` | `mtoskrnl-ns`, `mtoskrnl-msg`, `base-proto`, `mtoskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
 | **3** | `mtoskrnl-sv-dev` | `mtoskrnl/sv/dev` | `mtoskrnl-msg`, `base-proto`, `mtoskrnl-ke-ts`, `mtoskrnl-hal-core`, `base-abi` | `#![forbid(unsafe_code)]` |
+| **3** | `mtoskrnl-sv-dt` | `mtoskrnl/sv/dt` | `mtoskrnl-msg`, `base-proto`, `mtoskrnl-hal-core`, `base-abi` | `#![forbid(unsafe_code)]` |
 | **3** | `mtoskrnl-sv-pipe` | `mtoskrnl/sv/pipe` | `mtoskrnl-msg`, `base-proto`, `base-ring`, `mtoskrnl-ke-vm`, `mtoskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
 | **3** | `mtoskrnl-sv-net` | `mtoskrnl/sv/net` | `mtoskrnl-msg`, `base-proto`, `base-ring`, `mtoskrnl-ke-vm`, `mtoskrnl-ke-ts`, `base-abi` (+ **`smoltcp`** Option Y) | `#![forbid(unsafe_code)]` *(deps audited)* |
 | **4** | `mtoskrnl-ex` | `mtoskrnl/ex` | All `mtoskrnl/*` + `base/*` | Minimal audited (entry/init only) |

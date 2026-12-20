@@ -9,6 +9,8 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![deny(clippy::missing_safety_doc)]
 
+extern crate alloc;
+
 #[cfg(target_arch = "x86_64")]
 #[path = "amd64.rs"]
 mod arch;
