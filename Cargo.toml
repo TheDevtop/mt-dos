@@ -21,6 +21,7 @@ members = [
     "mtoskrnl/hal/cpu/amd64",
     "mtoskrnl/hal/fw/acpi",
     "mtoskrnl/hal/fw/dt",
+    "mtoskrnl/hal/plat/rpi",
     "mtoskrnl/hal/plat/vm",
     "mtoskrnl/ke/ts",
     "mtoskrnl/ke/vm",

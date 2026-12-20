@@ -114,14 +114,6 @@ pub trait HalCpuCore: Sync {
     /// # Safety
     /// As port_read_u8.
     unsafe fn port_write_u8(&self, port: u16, val: u8) -> Result<(), MtStatus>;
-    /// PCI configuration space of bus:dev.func: width 1, 2 or 4 bytes at
-    /// an offset below 256 aligned to width. MTOS_ERR_UNSUPPORTED where
-    /// the platform has no such mechanism.
-    fn pci_read_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8) -> Result<u32, MtStatus>;
-    /// # Safety
-    /// Config writes reprogram the device (BARs, bus mastering): the
-    /// caller must be entitled to the function.
-    unsafe fn pci_write_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8, val: u32) -> Result<(), MtStatus>;
 
     /// Nanoseconds since the clock was calibrated; 0 before that.
     fn monotonic_ns(&self) -> u64;
@@ -295,15 +287,35 @@ pub struct DmaConstraints {
     pub coherent: bool,
 }
 
+/// The board around the CPU, object-safe and registered once like the CPU.
 pub trait HalPlatform: Sync {
-    fn early_console(&self) -> &dyn EarlyConsole;
+    /// What every DMA buffer must satisfy; max_phys is exclusive.
     fn dma_constraints(&self) -> DmaConstraints;
+    /// PCI configuration space of bus:dev.func: width 1, 2 or 4 bytes at
+    /// an offset below 256 aligned to width; all ones where no function
+    /// answers. MTOS_ERR_UNSUPPORTED where the platform has no PCI.
+    fn pci_read_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8) -> Result<u32, MtStatus>;
     /// # Safety
-    /// [phys, phys+len) must be device memory not mapped elsewhere with
-    /// conflicting attributes.
-    unsafe fn map_mmio(&self, phys: PhysAddr, len: usize) -> Result<VirtAddr, MtStatus>;
+    /// Config writes reprogram the device (BARs, bus mastering): the
+    /// caller must be entitled to the function.
+    unsafe fn pci_write_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8, val: u32) -> Result<(), MtStatus>;
     fn power_off(&self) -> !;
     fn reboot(&self) -> !;
+}
+
+static PLATFORM: AtomicPtr<&'static dyn HalPlatform> = AtomicPtr::new(ptr::null_mut());
+
+/// Registers the platform for platform(); the HAL does it during boot.
+pub fn set_platform(p: &'static &'static dyn HalPlatform) {
+    PLATFORM.store(ptr::from_ref(p).cast_mut(), Ordering::Release);
+}
+
+/// The platform, once the HAL has registered it.
+pub fn platform() -> Option<&'static dyn HalPlatform> {
+    let p = PLATFORM.load(Ordering::Acquire);
+    // SAFETY: PLATFORM only ever holds a pointer made from a &'static by
+    // set_platform.
+    (!p.is_null()).then(|| unsafe { *p })
 }
 
 /// Where a legacy ISA IRQ really arrives (ACPI MADT interrupt source

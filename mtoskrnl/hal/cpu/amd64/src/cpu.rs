@@ -86,6 +86,36 @@ fn pci_select(bus: u8, dev: u8, func: u8, offset: u8, width: u8) -> Result<u16, 
     Ok(PCI_DATA + (offset & 3) as u16)
 }
 
+/// PCI configuration space through mechanism #1, as HalPlatform's.
+pub fn pci_read_cfg(bus: u8, dev: u8, func: u8, offset: u8, width: u8) -> Result<u32, MtStatus> {
+    let _g = PCI.lock();
+    let port = pci_select(bus, dev, func, offset, width)?;
+    // SAFETY: reading the selected config register has no memory effects.
+    Ok(unsafe {
+        match width {
+            1 => inb(port) as u32,
+            2 => inw(port) as u32,
+            _ => inl(port),
+        }
+    })
+}
+
+/// # Safety
+/// The caller must be entitled to the function.
+pub unsafe fn pci_write_cfg(bus: u8, dev: u8, func: u8, offset: u8, width: u8, val: u32) -> Result<(), MtStatus> {
+    let _g = PCI.lock();
+    let port = pci_select(bus, dev, func, offset, width)?;
+    // SAFETY: the caller is entitled to the function.
+    unsafe {
+        match width {
+            1 => outb(port, val as u8),
+            2 => outw(port, val as u16),
+            _ => outl(port, val),
+        }
+    }
+    Ok(())
+}
+
 /// # Safety
 /// msr must exist on this CPU.
 pub unsafe fn rdmsr(msr: u32) -> u64 {
@@ -313,33 +343,6 @@ impl HalCpuCore for Amd64 {
     unsafe fn port_write_u8(&self, port: u16, val: u8) -> Result<(), MtStatus> {
         // SAFETY: the caller checked the port allowlist.
         unsafe { outb(port, val) };
-        Ok(())
-    }
-
-    fn pci_read_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8) -> Result<u32, MtStatus> {
-        let _g = PCI.lock();
-        let port = pci_select(bus, dev, func, offset, width)?;
-        // SAFETY: reading the selected config register has no memory effects.
-        Ok(unsafe {
-            match width {
-                1 => inb(port) as u32,
-                2 => inw(port) as u32,
-                _ => inl(port),
-            }
-        })
-    }
-
-    unsafe fn pci_write_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8, val: u32) -> Result<(), MtStatus> {
-        let _g = PCI.lock();
-        let port = pci_select(bus, dev, func, offset, width)?;
-        // SAFETY: the caller is entitled to the function.
-        unsafe {
-            match width {
-                1 => outb(port, val as u8),
-                2 => outw(port, val as u16),
-                _ => outl(port, val),
-            }
-        }
         Ok(())
     }
 

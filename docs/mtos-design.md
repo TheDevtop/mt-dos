@@ -278,8 +278,8 @@ Specified in full by `fsdir-design.md`.
 | **0c** | `mtoskrnl-hal-core` | `mtoskrnl/hal/core` | `base-abi`, `base-bootabi` | Minimal audited (`unsafe fn` traits) |
 | **0d** | `mtoskrnl-hal-cpu-{amd64,aarch64}` | `mtoskrnl/hal/cpu/*` | `mtoskrnl-hal-core`, `base-bootabi`, `base-abi` | Minimal audited (`SAFETY.md`) |
 | **0d** | `mtoskrnl-hal-fw-{acpi,dt}` | `mtoskrnl/hal/fw/*` | `mtoskrnl-hal-core`, `base-bootabi`, `base-rtl`, `base-abi` | Minimal audited (`SAFETY.md`) |
-| **0d** | `mtoskrnl-hal-plat-{pc,vm,rpi}` | `mtoskrnl/hal/plat/*` | `mtoskrnl-hal-core`, `base-bootabi`, `base-abi`, matching `fw/*` | Minimal audited (`SAFETY.md`) |
-| **0e** | `mtoskrnl-hal` | `mtoskrnl/hal` | `mtoskrnl-hal-core`, the target's `cpu/*` and `fw/*`, `mtoskrnl-hal-plat-vm`, `base-bootabi`, `base-rtl`, `base-abi` | Minimal audited (`SAFETY.md`) |
+| **0d** | `mtoskrnl-hal-plat-{pc,vm,rpi}` | `mtoskrnl/hal/plat/*` | `mtoskrnl-hal-core`, `base-bootabi`, `base-abi`, matching `fw/*` (`rpi`: also `mtoskrnl-hal-cpu-aarch64`) | Minimal audited (`SAFETY.md`) |
+| **0e** | `mtoskrnl-hal` | `mtoskrnl/hal` | `mtoskrnl-hal-core`, the target's `cpu/*` and `fw/*`, `mtoskrnl-hal-plat-vm`, `mtoskrnl-hal-plat-rpi` (aarch64), `base-bootabi`, `base-rtl`, `base-abi` | Minimal audited (`SAFETY.md`) |
 | **1a** | `mtoskrnl-ke-vm` | `mtoskrnl/ke/vm` | `mtoskrnl-hal-core`, `base-bootabi`, `base-abi`, `base-rtl` | Minimal audited (`SAFETY.md`) |
 | **1b** | `mtoskrnl-ke-ts` | `mtoskrnl/ke/ts` | `mtoskrnl-ke-vm`, `mtoskrnl-hal-core`, `base-abi`, `base-rtl` | Minimal audited (`SAFETY.md`) |
 | **2a** | `mtoskrnl-mm` | `mtoskrnl/mm` | `mtoskrnl-ke-vm`, `mtoskrnl-ke-ts`, `mtoskrnl-hal-core`, `base-abi`, `base-rtl` | Minimal audited (`SAFETY.md`) |

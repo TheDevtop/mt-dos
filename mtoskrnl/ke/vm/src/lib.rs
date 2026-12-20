@@ -17,7 +17,7 @@ use core::ptr;
 use base_abi::{MTOS_ERR_EXISTS, MTOS_ERR_INVALID_ARG, MTOS_ERR_NO_MEM, MtStatus};
 use base_bootabi::{BootMemoryKind, BootMemoryRegion, HHDM_BASE, MMIO_BASE};
 use mtoskrnl_hal_core::{
-    Irql, KSTACK_BASE, KSTACK_SIZE, KSTACK_SLOT, KSTACK_SLOTS, PhysAddr, Prot, SYS_BASE, SYS_SIZE, SpinLock, VirtAddr, cpu,
+    Irql, KSTACK_BASE, KSTACK_SIZE, KSTACK_SLOT, KSTACK_SLOTS, PhysAddr, Prot, SYS_BASE, SYS_SIZE, SpinLock, VirtAddr, cpu, platform,
 };
 
 use frames::{Frames, PAGE};
@@ -175,11 +175,14 @@ pub unsafe fn unmap_user(root: PhysAddr, va: VirtAddr) -> Option<PhysAddr> {
     pa
 }
 
-/// Physically contiguous memory for devices, returned with its HHDM address.
+/// Physically contiguous memory for devices, returned with its HHDM
+/// address; it ends below max_phys and below what the platform's DMA
+/// reaches.
 pub fn alloc_dma(len: usize, align: usize, max_phys: u64) -> Result<(PhysAddr, VirtAddr), MtStatus> {
     if len == 0 {
         return Err(MTOS_ERR_INVALID_ARG);
     }
+    let max_phys = platform().map_or(max_phys, |p| max_phys.min(p.dma_constraints().max_phys));
     let n = len.div_ceil(PAGE as usize);
     let a = (align / PAGE as usize).max(1);
     let mut g = VM.lock();

@@ -115,11 +115,6 @@ pub trait HalCpuCore: Sync {
     unsafe fn port_read_u8(&self, port: u16) -> Result<u8, MtStatus>;
     /// # Safety: Caller MUST verify port belongs to driver's allowlist.
     unsafe fn port_write_u8(&self, port: u16, val: u8) -> Result<(), MtStatus>;
-    /// PCI config space, width 1/2/4 at offset < 256 (amd64: 0xCF8/0xCFC under a rank-85
-    /// lock; MTOS_ERR_UNSUPPORTED on aarch64 until ECAM).
-    fn pci_read_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8) -> Result<u32, MtStatus>;
-    /// # Safety: Caller MUST be entitled to the function (writes reprogram BARs, bus mastering).
-    unsafe fn pci_write_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8, val: u32) -> Result<(), MtStatus>;
 
     /// Nanoseconds since clock calibration (amd64: TSC calibrated against the PIT).
     fn monotonic_ns(&self) -> u64;
@@ -163,11 +158,19 @@ pub fn cpu() -> &'static dyn HalCpuCore;
 
 Traps, interrupts and system calls reach the kernel through one portable hook: `mtoskrnl-ex` registers a `HalHandlers` (`trap(&Trap)`, `irq(Irq, from_user)`, `syscall(nr, [usize; 6]) -> usize`) with `set_handlers`. A `Trap` carries a `TrapKind` (`PageFault`, `DoubleFault` on amd64 only, `Other`), the architecture's code and detail (amd64 vector and error code; aarch64 `ESR_EL1.EC` and `ESR_EL1`), the pc, the faulting address and whether user mode trapped; an `Irq` is `Timer`, `Dispatch` or `Device(slot)`. The HAL decodes the syscall registers (amd64 `rax` + `rdi, rsi, rdx, r10, r8, r9`; aarch64 `x8` + `x0`–`x5`).
 
-`mtoskrnl-hal` (`mtoskrnl/hal`) picks the target's CPU crate, firmware tables and platform, and gives the kernel the same names on each: `ELF_MACHINE` and `R_RELATIVE` (for the `mtoskrnl-ps` and `mtoskrnl-drv` loaders), and for `mtoskrnl-ex` `CPU`, `HZ`, `early(info)` (registers the CPU, starts the `BootInfo` console), `console()`, `init(info, out)` (trap tables; MADT or DT), `boot_root()`, `init_interrupts(map)` (maps the IOAPIC or GIC through `vm::map_mmio`), `init_timer()`, `enable_interrupts()`, `intc_version()`, `route_irq(irq, slot)`/`unroute_irq(irq)` (amd64: an ISA IRQ through the MADT overrides; aarch64: a GIC SPI's INTID, level-triggered), and the self-checks' user-mode code (`user_test()`, `USER_UNDEF`).
+`mtoskrnl-hal` (`mtoskrnl/hal`) picks the target's CPU crate, firmware tables and platform, and gives the kernel the same names on each: `ELF_MACHINE` and `R_RELATIVE` (for the `mtoskrnl-ps` and `mtoskrnl-drv` loaders), and for `mtoskrnl-ex` `CPU`, `HZ`, `early(info)` (registers the CPU, starts the `BootInfo` console), `console()`, `init(info, out)` (trap tables; MADT or DT), `boot_root()`, `init_interrupts(map)` (maps the IOAPIC or GIC through `vm::map_mmio`), `init_timer()`, `enable_interrupts()`, `init_platform(map, dma, out)` (brings up the board and registers it as the `HalPlatform`: a PC on amd64; on aarch64 a Raspberry Pi 4 / 400 when the DT root is `brcm,bcm2711`, else QEMU `virt`), `intc_version()`, `route_irq(irq, slot)`/`unroute_irq(irq)` (amd64: an ISA IRQ through the MADT overrides; aarch64: a GIC SPI's INTID, level-triggered), and the self-checks' user-mode code (`user_test()`, `USER_UNDEF`).
 
 **aarch64 (`mtoskrnl-hal-cpu-aarch64`):** EL1h on `SP_EL1`. TTBR1 keeps the kernel half; TTBR0 is narrowed to 47 bits (`T0SZ = 17`, ending at `USER_VA_END`) and holds only user tables, all ASID 0, with non-global user leaves dropped on every switch. Vectors save the whole register file and refuse to push into a kernel stack's guard, reporting the overflow from a static stack. GICv2 (GIC-400, also QEMU `virt`'s default) lives in the CPU crate like amd64's LAPIC: the `Irql` is mirrored into `GICC_PMR`, the virtual timer's PPI 27 and the dispatch SGI share a priority below devices, so `Dispatch` holds both pending and `Device` holds devices. The clock is `CNTVCT_EL0` at `CNTFRQ_EL0`. User copies use `ldtrb`/`sttrb`, checked as EL0 accesses whatever PAN says, with a fixup on those two instructions; PAN is turned on where present (ARMv8.1; the Pi 4's Cortex-A72 has none). Executable mappings clean and invalidate the caches through the HHDM alias. `get_random` uses `RNDR` where present (ARMv8.5; not the A72), else `MTOS_ERR_UNSUPPORTED`.
 
-`HalPlatform` retains `interrupt_controller()`, `timer()`, `early_console()` (extended with non-blocking `try_read_byte(&self) -> Option<u8>` for **22B** COM1 RX), `dma_constraints()`, `unsafe fn map_mmio(...)`, `power_off()`, and `reboot()`. `HalFirmware` consumes `base_bootabi::BootInfo` (**30B**).
+`HalPlatform` is the board around the CPU, object-safe and registered with `set_platform` (read back with `platform()`) as the CPU is: `dma_constraints()` (`max_phys`, exclusive, and `coherent`; `mtoskrnl-ke-vm`'s `alloc_dma` clamps every buffer below the platform's `max_phys`), `pci_read_cfg`/`pci_write_cfg` (width 1/2/4 at an offset below 256, all ones where no function answers, `MTOS_ERR_UNSUPPORTED` without PCI; one config access at a time under the rank-85 lock), `power_off()` and `reboot()`. The interrupt controller and timer belong to the CPU crates, the early console to `mtoskrnl-hal`. `HalFirmware` consumes `base_bootabi::BootInfo` (**30B**).
+
+| Platform | DMA | PCI config | Power |
+| :--- | :--- | :--- | :--- |
+| PC (amd64, in `mtoskrnl-hal`) | Coherent, anywhere | Ports `0xCF8`/`0xCFC` | Reboot through `0xCF9`; power off only halts (`\_S5` is AML) |
+| QEMU `virt` (aarch64, in `mtoskrnl-hal`) | Coherent, anywhere | `MTOS_ERR_UNSUPPORTED` | PSCI from the DT |
+| Raspberry Pi 4 / 400 (`mtoskrnl-hal-plat-rpi`) | Non-coherent, below the PCIe inbound window (`dma-ranges`, 3 GiB) | brcmstb: the root port at bus 0, the one device on its secondary bus through `EXT_CFG_INDEX`/`EXT_CFG_DATA`, link up only | PSCI from the DT if the firmware adds a `psci` node, else halt |
+
+**Raspberry Pi 4 / 400 (`mtoskrnl-hal-plat-rpi`):** `probe` reads the mailbox, the VideoCore's view of RAM (`/soc` `dma-ranges`: the first GiB at `0xC0000000`), the PCIe registers and inbound window from the DT, translated through each bus's `ranges` (`mtoskrnl-hal-fw-dt`, `base_rtl::fdt::translate`), while boot memory still holds it. At `init_platform` it maps the mailbox and PCIe registers, takes a one-page property buffer the VideoCore reaches, and, the UEFI firmware having left the root complex and link up, only sends the VL805 xHCI reset notify (property tag `0x00030058`, `bus << 20`) so the VideoCore reloads the USB controller's firmware, as Linux does after link-up. The GIC-400 and generic timer are the CPU crate's.
 
 ### 3.2 HAL Target Profiles & `22B` ACPI Requirement
 
@@ -209,7 +212,7 @@ Traps, interrupts and system calls reach the kernel through one portable hook: `
 | `70` | `mtoskrnl-ke-vm` PFN database & page tables | `Dispatch` | Frame allocation/free |
 | `80` | `mtoskrnl-drv` IRQ slot table | `Device` | Leaf; taken in interrupt context to find a slot's isr/dpc |
 | `82` | `mtoskrnl-hal-cpu-amd64` IOAPIC select/window pair | `Device` | Leaf: one redirection entry |
-| `85` | `mtoskrnl-hal-cpu-amd64` PCI config address/data pair | `Device` | Leaf: one config access |
+| `85` | HAL PCI config access (`mtoskrnl-hal-cpu-amd64` `0xCF8`/`0xCFC`, `mtoskrnl-hal-plat-rpi` brcmstb index/data) | `Device` | Leaf: one config access |
 | `90` | `mtoskrnl-ke-ts` per-CPU DPC queues | `Device` | Fixed-size: ISRs queue DPCs and cannot allocate |
 | `255` | `EarlyConsole` / panic log leaf lock | `High` | Leaf only — never acquires any other lock |
 
@@ -485,7 +488,7 @@ pub type DriverEntryFn = extern "C" fn(
 * `reply_msg` only answers on the driver's own channels, and from `Passive` only (else `MTOS_ERR_UNSUPPORTED`): a DPC calls `wake`, and `mtoskrnl-drv`'s worker thread then calls the driver's `on_wake` at `Passive`.
 * `register_irq` takes ISA IRQs 0–15 (M1), one driver per IRQ, at `Passive`. `mtoskrnl-drv` gives each one of 16 device slots and has `IrqRouter` route it (`mtoskrnl-ex`: MADT override → IOAPIC entry → vector `0x30 + slot` on the boot CPU, class 3, so masked at `Device` but not at `Dispatch`). On the interrupt the HAL's handler calls `mtoskrnl_drv::interrupt(slot)`, which raises to `Device`, runs `isr`, and queues the `dpc` if it returns true; both enter the driver like any other call, so unload's dead-and-drained wait covers them.
 * A driver is a client as `ClientId(1 << 63 | id)`. `send_msg` takes whole messages with the driver's own fids and tags; `mtoskrnl-msg` maps them to channel-unique ones and the reply comes back to `on_reply` with the driver's tag. Replies that arrive while the entry still runs are held until it returns.
-* `pci_*` go through the HAL's config access (segment 0 only, offsets below 256; any function, as Ring 0 drivers are trusted); `pci_find` scans every bus, device and function per call and returns the `index`'th whose class code matches under `class_mask`. On aarch64 they return `MTOS_ERR_UNSUPPORTED`. `query_time` gives unix time `0` (no wall clock yet).
+* `pci_*` go through the platform's config access (`HalPlatform`; segment 0 only, offsets below 256; any function, as Ring 0 drivers are trusted); `pci_find` scans every bus, device and function per call and returns the `index`'th whose class code matches under `class_mask`. On QEMU `virt` they return `MTOS_ERR_UNSUPPORTED`; a Raspberry Pi has the root port and the device below it. `query_time` gives unix time `0` (no wall clock yet).
 * `\dev\kdrv\ctl` reads one `<id> <name> <state>` line per driver and takes `unload <id>` or `unload <id> force`; `\dev\kdrv\<name>\stats` reads `<id> <state> <inflight> <fids> <pool> <mmio> <dma>` (bytes). States: `loading`, `running`, `unloading`, `dead`, `leaked`.
 
 ### 7.2 `.sys` MVP Verification Checklist (9C) & M1 Driver Notes

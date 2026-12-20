@@ -8,9 +8,9 @@ use alloc::collections::BTreeMap;
 use core::alloc::Layout;
 use core::ffi::c_void;
 
-use base_abi::{MTOS_ERR_ACCESS, MTOS_ERR_INVALID_ARG, MTOS_ERR_NOT_FOUND, MTOS_OK, MtStatus};
+use base_abi::{MTOS_ERR_ACCESS, MTOS_ERR_INVALID_ARG, MTOS_ERR_NOT_FOUND, MTOS_ERR_UNSUPPORTED, MTOS_OK, MtStatus};
 use base_kabi::{ByteSlice, DpcFn, HostApi, IsrFn, KDRV_ABI_VERSION, PciAddr};
-use mtoskrnl_hal_core::{PhysAddr, VirtAddr, cpu};
+use mtoskrnl_hal_core::{HalPlatform, PhysAddr, VirtAddr, cpu, platform};
 use mtoskrnl_ke_ts as ts;
 use mtoskrnl_ke_vm as vm;
 
@@ -216,10 +216,14 @@ extern "C" fn h_port_write_u8(ctx: *mut c_void, port: u16, val: u8) -> u32 {
     status(unsafe { cpu().port_write_u8(port, val) })
 }
 
-// PCI config space through the HAL. A Ring 0 driver is trusted with any
-// function; only segment 0 exists.
+// PCI config space through the HAL's platform. A Ring 0 driver is trusted
+// with any function; only segment 0 exists.
+fn pci() -> Result<&'static dyn HalPlatform, MtStatus> {
+    platform().ok_or(MTOS_ERR_UNSUPPORTED)
+}
+
 fn pci_find(class: u32, mask: u32, index: u32) -> Result<PciAddr, MtStatus> {
-    let c = cpu();
+    let c = pci()?;
     let mut n = 0;
     for bus in 0..=255u8 {
         for dev in 0..32u8 {
@@ -258,17 +262,17 @@ fn cfg_offset(addr: &PciAddr, offset: u16) -> Result<u8, MtStatus> {
 }
 
 extern "C" fn h_pci_read_cfg(_: *mut c_void, addr: PciAddr, offset: u16, width: u8, out_val: *mut u32) -> u32 {
-    let r = cfg_offset(&addr, offset).and_then(|o| cpu().pci_read_cfg(addr.bus, addr.dev, addr.func, o, width));
+    let r = cfg_offset(&addr, offset).and_then(|o| pci()?.pci_read_cfg(addr.bus, addr.dev, addr.func, o, width));
     status(r.and_then(|v| put(out_val, v)))
 }
 
 extern "C" fn h_pci_write_cfg(_: *mut c_void, addr: PciAddr, offset: u16, width: u8, val: u32) -> u32 {
-    let o = match cfg_offset(&addr, offset) {
-        Ok(o) => o,
+    let (o, p) = match cfg_offset(&addr, offset).and_then(|o| Ok((o, pci()?))) {
+        Ok(x) => x,
         Err(e) => return e,
     };
     // SAFETY: Ring 0 drivers are trusted with the devices they drive.
-    status(unsafe { cpu().pci_write_cfg(addr.bus, addr.dev, addr.func, o, width, val) })
+    status(unsafe { p.pci_write_cfg(addr.bus, addr.dev, addr.func, o, width, val) })
 }
 
 extern "C" fn h_register_irq(ctx: *mut c_void, irq: u32, isr: IsrFn, dpc: DpcFn, drv_ctx: *mut c_void) -> u32 {

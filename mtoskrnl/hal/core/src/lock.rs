@@ -157,12 +157,6 @@ mod tests {
         unsafe fn port_write_u8(&self, _: u16, _: u8) -> Result<(), MtStatus> {
             unimplemented!()
         }
-        fn pci_read_cfg(&self, _: u8, _: u8, _: u8, _: u8, _: u8) -> Result<u32, MtStatus> {
-            unimplemented!()
-        }
-        unsafe fn pci_write_cfg(&self, _: u8, _: u8, _: u8, _: u8, _: u8, _: u32) -> Result<(), MtStatus> {
-            unimplemented!()
-        }
         fn monotonic_ns(&self) -> u64 {
             0
         }

@@ -219,14 +219,6 @@ impl HalCpuCore for Aarch64 {
         Err(MTOS_ERR_UNSUPPORTED)
     }
 
-    fn pci_read_cfg(&self, _bus: u8, _dev: u8, _func: u8, _offset: u8, _width: u8) -> Result<u32, MtStatus> {
-        Err(MTOS_ERR_UNSUPPORTED)
-    }
-
-    unsafe fn pci_write_cfg(&self, _bus: u8, _dev: u8, _func: u8, _offset: u8, _width: u8, _val: u32) -> Result<(), MtStatus> {
-        Err(MTOS_ERR_UNSUPPORTED)
-    }
-
     fn monotonic_ns(&self) -> u64 {
         gic::monotonic_ns()
     }

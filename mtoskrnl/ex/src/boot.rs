@@ -346,6 +346,12 @@ pub fn run(info: &'static BootInfo) {
     // SAFETY: the trap handlers, interrupt controller and scheduler are up.
     unsafe { hal::enable_interrupts() };
     let _ = writeln!(o, "ts: timer {} Hz, clock {} MHz", hal::HZ, hz / 1_000_000);
+    let mut dma = |len, max| vm::alloc_dma(len, 64, max);
+    // SAFETY: once, after the timer; the HAL maps only devices the
+    // firmware names, and keeps them and its DMA memory for good.
+    if let Err(e) = unsafe { hal::init_platform(&mut mmio, &mut dma, &mut o) } {
+        let _ = writeln!(o, "hal: platform error {e}");
+    }
 
     // Phase 1.
     mtoskrnl_sv_dev::set_console(con);

@@ -1,7 +1,7 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! aarch64 CPU support at EL1: translation tables, the vector table,
-//! GICv2, the generic timer and checked user copies.
+//! GICv2, the generic timer, checked user copies and PSCI calls.
 
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -15,6 +15,8 @@ mod gic;
 #[cfg(target_arch = "aarch64")]
 pub mod paging;
 #[cfg(target_arch = "aarch64")]
+mod psci;
+#[cfg(target_arch = "aarch64")]
 mod trap;
 #[cfg(target_arch = "aarch64")]
 mod user;
@@ -25,6 +27,8 @@ mod usertest;
 pub use cpu::{Aarch64, CPU, read_ttbr1};
 #[cfg(target_arch = "aarch64")]
 pub use gic::{DEVICE_SLOTS, HZ, mask as gic_mask, route as gic_route, version as gic_version};
+#[cfg(target_arch = "aarch64")]
+pub use psci::Psci;
 #[cfg(target_arch = "aarch64")]
 pub use user::{copy_from_user, copy_to_user};
 #[cfg(target_arch = "aarch64")]

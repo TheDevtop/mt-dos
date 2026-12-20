@@ -185,6 +185,33 @@ impl<'a> Fdt<'a> {
         self.find_path(alias)
     }
 
+    /// addr, a reg address of node n, as a CPU physical address: mapped
+    /// through the ranges of each bus above n. None if a bus has no ranges
+    /// (nothing of it is visible above) or none covers addr.
+    pub fn translate(&self, n: &Node<'a>, mut addr: u64) -> Option<u64> {
+        let mut up = [None; MAX_DEPTH];
+        let mut found = false;
+        for m in self.nodes() {
+            *up.get_mut(m.depth)? = Some(m);
+            if m.props == n.props {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return None;
+        }
+        for d in (1..n.depth).rev() {
+            let bus: Node<'a> = up[d]?;
+            let r = bus.ranges("ranges")?;
+            if r.value.is_empty() {
+                continue;
+            }
+            addr = r.into_iter().find_map(|(c, p, size)| (addr >= c && addr - c < size).then(|| p + (addr - c)))?;
+        }
+        Some(addr)
+    }
+
     fn prop_at(&self, off: usize) -> Option<(Prop<'a>, usize)> {
         let len = be32(self.structs, off)? as usize;
         let (name, _) = cstr(self.strings, be32(self.structs, off + 4)? as usize)?;
@@ -217,6 +244,17 @@ impl<'a> Node<'a> {
     /// (address, size) pairs from reg, decoded with the parent's cell counts.
     pub fn reg(&self) -> Reg<'a> {
         Reg { value: self.prop("reg").unwrap_or(&[]), addr_cells: self.addr_cells, size_cells: self.size_cells }
+    }
+
+    /// (child, parent, size) windows from dma-ranges: how this bus's
+    /// devices see their parent's addresses.
+    pub fn dma_ranges(&self) -> Ranges<'a> {
+        self.ranges("dma-ranges").unwrap_or(Ranges { value: &[], child_cells: 0, parent_cells: 0, size_cells: 0 })
+    }
+
+    fn ranges(&self, name: &str) -> Option<Ranges<'a>> {
+        let (child_cells, size_cells) = self.cells();
+        Some(Ranges { value: self.prop(name)?, child_cells, parent_cells: self.addr_cells, size_cells })
     }
 
     fn cells(&self) -> (u32, u32) {
@@ -303,8 +341,41 @@ impl Iterator for Reg<'_> {
         let n = a + self.size_cells as usize * 4;
         let (e, rest) = self.value.split_at_checked(n)?;
         self.value = rest;
-        let num = |b: &[u8]| b.chunks_exact(4).fold(0u64, |v, c| v << 32 | be32(c, 0).unwrap_or(0) as u64);
-        Some((num(&e[..a]), num(&e[a..])))
+        Some((number(&e[..a]), number(&e[a..])))
+    }
+}
+
+// A big-endian number of 4-byte cells; with three (a PCI address), the
+// flags cell shifts out and the 64-bit address stays.
+fn number(b: &[u8]) -> u64 {
+    b.chunks_exact(4).fold(0u64, |v, c| v << 32 | be32(c, 0).unwrap_or(0) as u64)
+}
+
+/// (child, parent, size) triples of a ranges or dma-ranges property: child
+/// addresses in the bus node's own cells, parent ones in its parent's.
+pub struct Ranges<'a> {
+    value: &'a [u8],
+    child_cells: u32,
+    parent_cells: u32,
+    size_cells: u32,
+}
+
+impl Iterator for Ranges<'_> {
+    type Item = (u64, u64, u64);
+
+    fn next(&mut self) -> Option<(u64, u64, u64)> {
+        if self.child_cells > 3 || self.parent_cells > 3 || self.size_cells > 2 {
+            return None;
+        }
+        let c = self.child_cells as usize * 4;
+        let p = c + self.parent_cells as usize * 4;
+        let n = p + self.size_cells as usize * 4;
+        if n == 0 {
+            return None;
+        }
+        let (e, rest) = self.value.split_at_checked(n)?;
+        self.value = rest;
+        Some((number(&e[..c]), number(&e[c..p]), number(&e[p..])))
     }
 }
 
@@ -443,6 +514,55 @@ mod tests {
         assert_eq!(parse(&blob).unwrap().stdout().unwrap().name, "uart@0");
     }
 
+    // The BCM2711's layout: /soc maps its 32-bit bus into the 64-bit root.
+    #[test]
+    fn translate() {
+        let mut b = Builder::default();
+        b.begin("")
+            .cells("#address-cells", &[2])
+            .cells("#size-cells", &[1])
+            .begin("soc")
+            .cells("#address-cells", &[1])
+            .cells("#size-cells", &[1])
+            .cells("ranges", &[0x7e00_0000, 0, 0xfe00_0000, 0x0180_0000, 0x4000_0000, 0, 0xff80_0000, 0x0080_0000])
+            .cells("dma-ranges", &[0xc000_0000, 0, 0, 0x4000_0000])
+            .begin("mailbox@7e00b880")
+            .cells("reg", &[0x7e00_b880, 0x40])
+            .end()
+            .begin("flat")
+            .prop("ranges", b"")
+            .cells("#address-cells", &[1])
+            .cells("#size-cells", &[1])
+            .begin("dev@7e300000")
+            .cells("reg", &[0x7e30_0000, 0x100])
+            .end()
+            .end()
+            .end()
+            .begin("closed")
+            .cells("#address-cells", &[1])
+            .cells("#size-cells", &[1])
+            .begin("dev@0")
+            .cells("reg", &[0, 0x100])
+            .end()
+            .end()
+            .end();
+        let blob = b.finish();
+        let fdt = parse(&blob).unwrap();
+        let at = |path: &str| {
+            let n = fdt.find_path(path).unwrap();
+            fdt.translate(&n, n.reg().next().unwrap().0)
+        };
+        assert_eq!(at("/soc/mailbox"), Some(0xfe00_b880));
+        assert_eq!(at("/soc/flat/dev"), Some(0xfe30_0000));
+        assert_eq!(at("/closed/dev"), None);
+        let m = fdt.find_path("/soc/mailbox").unwrap();
+        assert_eq!(fdt.translate(&m, 0x4004_1000), Some(0xff84_1000));
+        assert_eq!(fdt.translate(&m, 0x8000_0000), None);
+        let soc = fdt.find_path("/soc").unwrap();
+        assert_eq!(soc.dma_ranges().collect::<Vec<_>>(), [(0xc000_0000, 0, 0x4000_0000)]);
+        assert_eq!(m.dma_ranges().count(), 0);
+    }
+
     fn rejects(blob: &[u8]) {
         assert_eq!(parse(blob).err(), Some(MTOS_ERR_BAD_FORMAT));
     }
@@ -507,6 +627,8 @@ mod tests {
                     for n in fdt.nodes() {
                         n.props().count();
                         n.reg().count();
+                        n.dma_ranges().count();
+                        fdt.translate(&n, 0);
                     }
                     fdt.stdout();
                     fdt.find_path("/soc/virtio_mmio");

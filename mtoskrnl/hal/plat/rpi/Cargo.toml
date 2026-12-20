@@ -1,0 +1,12 @@
+[package]
+name = "mtoskrnl-hal-plat-rpi"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+mtoskrnl-hal-fw-dt = { path = "../../fw/dt" }
+
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+base-abi = { path = "../../../../base/abi" }
+mtoskrnl-hal-core = { path = "../../core" }
+mtoskrnl-hal-cpu-aarch64 = { path = "../../cpu/aarch64" }

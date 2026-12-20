@@ -17,6 +17,7 @@ safe Rust.
 - `user.rs`: the user copy routines, PAN, fault fixup.
 - `paging.rs`: translation-table reads and writes through the HHDM; TCR
   and TTBR0 at init.
+- `psci.rs`: `smc`/`hvc` into the firmware.
 - `usertest.rs`: the symbols bracketing the user-mode self-test's code.
 
 ## Invariants
@@ -57,5 +58,7 @@ safe Rust.
   registers, so each thread resumes with its own mask. `init_stack` writes
   a frame that only `mtos_switch_stack` consumes, below a 16-byte-aligned
   top.
+- **PSCI:** only `SYSTEM_OFF` and `SYSTEM_RESET`, which take no arguments
+  and touch no kernel memory; the call clobbers what SMCCC allows.
 - **DMA:** cache maintenance works on whole lines covering the range;
   callers keep DMA buffers line-aligned.

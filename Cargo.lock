@@ -213,6 +213,7 @@ dependencies = [
  "mtoskrnl-hal-cpu-amd64",
  "mtoskrnl-hal-fw-acpi",
  "mtoskrnl-hal-fw-dt",
+ "mtoskrnl-hal-plat-rpi",
  "mtoskrnl-hal-plat-vm",
 ]
 
@@ -257,6 +258,16 @@ dependencies = [
  "base-abi",
  "base-bootabi",
  "base-rtl",
+]
+
+[[package]]
+name = "mtoskrnl-hal-plat-rpi"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "mtoskrnl-hal-core",
+ "mtoskrnl-hal-cpu-aarch64",
+ "mtoskrnl-hal-fw-dt",
 ]
 
 [[package]]

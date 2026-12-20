@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use base_abi::{MTOS_ERR_INVALID_ARG, MTOS_ERR_UNSUPPORTED, MtStatus};
 use base_bootabi::BootInfo;
-use mtoskrnl_hal_core::{PhysAddr, VirtAddr};
+use mtoskrnl_hal_core::{DmaConstraints, HalPlatform, PhysAddr, VirtAddr, set_platform};
 use mtoskrnl_hal_cpu_amd64 as cpu;
 
 pub use cpu::{CPU, HZ, USER_UNDEF, user_test};
@@ -22,6 +22,44 @@ pub const R_RELATIVE: u32 = 8;
 static ISA: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 // The first IOAPIC: address, then its GSI base from bit 32; 0 if none.
 static IOAPIC: AtomicU64 = AtomicU64::new(0);
+
+// A PC: coherent DMA anywhere, PCI through ports 0xCF8/0xCFC.
+struct Pc;
+
+impl HalPlatform for Pc {
+    fn dma_constraints(&self) -> DmaConstraints {
+        DmaConstraints { max_phys: u64::MAX, coherent: true }
+    }
+
+    fn pci_read_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8) -> Result<u32, MtStatus> {
+        cpu::pci_read_cfg(bus, dev, func, offset, width)
+    }
+
+    unsafe fn pci_write_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8, val: u32) -> Result<(), MtStatus> {
+        // SAFETY: forwarded from the caller.
+        unsafe { cpu::pci_write_cfg(bus, dev, func, offset, width, val) }
+    }
+
+    // Powering off takes ACPI's \_S5 from AML, which nothing here reads.
+    fn power_off(&self) -> ! {
+        halt()
+    }
+
+    fn reboot(&self) -> ! {
+        // SAFETY: 0xCF9 is the chipset's reset control register; 6 asks
+        // for a hard reset.
+        unsafe { cpu::outb(0xCF9, 0x06) };
+        halt()
+    }
+}
+
+static PC: &dyn HalPlatform = &Pc;
+
+fn halt() -> ! {
+    loop {
+        mtoskrnl_hal_core::cpu().halt();
+    }
+}
 
 /// Loads the descriptor tables and reads the MADT.
 ///
@@ -72,6 +110,19 @@ pub unsafe fn init_interrupts(map: &mut dyn FnMut(PhysAddr, usize) -> Result<Vir
     let va = map(PhysAddr(io & 0xFFFF_FFFF), 0x20)?;
     // SAFETY: the MADT puts an IOAPIC there and va maps it for good.
     unsafe { cpu::ioapic_init(va.0, (io >> 32) as u32) };
+    Ok(())
+}
+
+/// Registers the PC as the platform; nothing to bring up.
+///
+/// # Safety
+/// Once, after init_timer.
+pub unsafe fn init_platform(
+    _map: &mut dyn FnMut(PhysAddr, usize) -> Result<VirtAddr, MtStatus>,
+    _dma: &mut dyn FnMut(usize, u64) -> Result<(PhysAddr, VirtAddr), MtStatus>,
+    _o: &mut dyn Write,
+) -> Result<(), MtStatus> {
+    set_platform(&PC);
     Ok(())
 }
 

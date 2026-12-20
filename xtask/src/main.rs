@@ -60,7 +60,7 @@ const DAG: &[(&str, &[&str])] = &[
     ("mtoskrnl-hal-fw-dt", &["mtoskrnl-hal-core", "base-bootabi", "base-rtl", "base-abi"]),
     ("mtoskrnl-hal-plat-pc", &["mtoskrnl-hal-core", "base-bootabi", "base-abi", "mtoskrnl-hal-fw-acpi"]),
     ("mtoskrnl-hal-plat-vm", &["mtoskrnl-hal-core", "base-bootabi", "base-abi", "mtoskrnl-hal-fw-acpi"]),
-    ("mtoskrnl-hal-plat-rpi", &["mtoskrnl-hal-core", "base-bootabi", "base-abi", "mtoskrnl-hal-fw-dt"]),
+    ("mtoskrnl-hal-plat-rpi", &["mtoskrnl-hal-core", "mtoskrnl-hal-cpu-aarch64", "base-bootabi", "base-abi", "mtoskrnl-hal-fw-dt"]),
     (
         "mtoskrnl-hal",
         &[
@@ -70,6 +70,7 @@ const DAG: &[(&str, &[&str])] = &[
             "mtoskrnl-hal-fw-acpi",
             "mtoskrnl-hal-fw-dt",
             "mtoskrnl-hal-plat-vm",
+            "mtoskrnl-hal-plat-rpi",
             "base-bootabi",
             "base-rtl",
             "base-abi",

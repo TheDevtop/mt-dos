@@ -25,7 +25,7 @@ mod usertest;
 #[cfg(target_arch = "x86_64")]
 pub use apic::{DEVICE_SLOTS, HZ, VEC_DEVICE};
 #[cfg(target_arch = "x86_64")]
-pub use cpu::{Amd64, CPU, read_cr3, set_fs_base, write_cr3};
+pub use cpu::{Amd64, CPU, outb, pci_read_cfg, pci_write_cfg, read_cr3, set_fs_base, write_cr3};
 #[cfg(target_arch = "x86_64")]
 pub use ioapic::{ioapic_init, ioapic_mask, ioapic_route, ioapic_version};
 #[cfg(target_arch = "x86_64")]

@@ -17,3 +17,4 @@ mtoskrnl-hal-fw-acpi = { path = "fw/acpi" }
 [target.'cfg(target_arch = "aarch64")'.dependencies]
 mtoskrnl-hal-cpu-aarch64 = { path = "cpu/aarch64" }
 mtoskrnl-hal-fw-dt = { path = "fw/dt" }
+mtoskrnl-hal-plat-rpi = { path = "plat/rpi" }
