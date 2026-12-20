@@ -15,6 +15,7 @@ members = [
     "mtdll/sys",
     "mtoskrnl/drv",
     "mtoskrnl/ex",
+    "mtoskrnl/hal",
     "mtoskrnl/hal/core",
     "mtoskrnl/hal/cpu/aarch64",
     "mtoskrnl/hal/cpu/amd64",

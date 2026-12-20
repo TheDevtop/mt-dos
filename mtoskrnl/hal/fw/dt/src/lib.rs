@@ -1,6 +1,6 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Device-tree firmware support over base_rtl::fdt. Compile-checked in M1.
+//! Device-tree firmware support over base_rtl::fdt.
 
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -32,6 +32,13 @@ pub fn early_uart(t: &Fdt) -> Option<(EarlyUartKind, u64)> {
     Some((uart_kind(&n)?, base))
 }
 
+/// The GICv2 distributor and CPU interface base addresses.
+pub fn gic(t: &Fdt) -> Option<(u64, u64)> {
+    let n = t.nodes().find(|n| n.is_compatible("arm,gic-400") || n.is_compatible("arm,cortex-a15-gic"))?;
+    let mut r = n.reg();
+    Some((r.next()?.0, r.next()?.0))
+}
+
 /// The DTB at hhdm + phys.
 ///
 /// # Safety
@@ -56,5 +63,6 @@ mod tests {
         let t = fdt::parse(blob).unwrap();
         assert_eq!(early_uart(&t), Some((EarlyUartKind::Pl011, 0x0900_0000)));
         assert!(t.find_compatible("virtio,mmio").is_some());
+        assert_eq!(gic(&t), Some((0x0800_0000, 0x0801_0000)));
     }
 }

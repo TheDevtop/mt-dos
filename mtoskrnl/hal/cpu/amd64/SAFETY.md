@@ -17,6 +17,7 @@ writes through the HHDM cannot be expressed in safe Rust.
 - `user.rs`: the `mtos_copy_user` routine, SMAP bracketing, fault fixup.
 - `syscall.rs`: SYSCALL MSRs, the GS-relative entry stub.
 - `paging.rs`: page-table reads and writes through the HHDM.
+- `usertest.rs`: the symbols bracketing the user-mode self-test's code.
 
 ## Invariants
 

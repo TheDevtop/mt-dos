@@ -197,12 +197,6 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
 
     let readme = out.join("README.TXT");
     fs::write(&readme, README).map_err(|e| format!("{}: {e}", readme.display()))?;
-    let part = out.join("part.img");
-    let _ = fs::remove_file(&part);
-    let kib = PART_KIB.to_string();
-    run(Command::new("mkfs.fat").args(["-F", "32", "-s", "1", "-n", "MTOS", "-C"]).arg(&part).arg(&kib).stdout(Stdio::null()))?;
-    let img = |s: &str| format!("::{s}");
-    run(Command::new("mmd").arg("-i").arg(&part).args(DIRS.map(img)))?;
     let mut copies = vec![
         (root.join("target/x86_64-unknown-uefi/debug/boot-efi.efi"), "/EFI/BOOT/BOOTX64.EFI".into()),
         (root.join("target/amd64-unknown-mtos/debug/mtoskrnl"), "/MTOS/mtoskrnl.exe".into()),
@@ -216,6 +210,41 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
     for (_, bin) in PROGRAMS {
         copies.push((root.join("target/amd64-unknown-mtos/debug").join(bin), format!("/MTOS/Programs/{bin}.exe")));
     }
+    image(&out, copies)
+}
+
+/// Builds the aarch64 kernel with what its checks need, and returns the
+/// disk image path. Phase 1 has no disk driver there yet.
+pub fn build_aarch64(root: &Path) -> Result<PathBuf, String> {
+    let drv = root.join("drv");
+    build_efi(root, "aarch64-unknown-uefi")?;
+    build_elf(root, root, "aarch64", "mtoskrnl-ex", "krnl.ld", "--bins", &[])?;
+    build_elf(root, &drv, "aarch64", "sys-test", "sys.ld", "--lib", &[])?;
+    let out = root.join("target/mtos-aarch64");
+    fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let dd = drv.join("target/aarch64-unknown-mtos/debug");
+    let bnd = pack(&[("sys-test.sys", read(&dd.join("libsys_test.so"))?, 0)]);
+    let bnd_path = out.join("boot.bnd");
+    fs::write(&bnd_path, &bnd).map_err(|e| format!("{}: {e}", bnd_path.display()))?;
+    image(
+        &out,
+        vec![
+            (root.join("target/aarch64-unknown-uefi/debug/boot-efi.efi"), "/EFI/BOOT/BOOTAA64.EFI".into()),
+            (root.join("target/aarch64-unknown-mtos/debug/mtoskrnl"), "/MTOS/mtoskrnl.exe".into()),
+            (bnd_path, "/MTOS/boot.bnd".into()),
+        ],
+    )
+}
+
+// The FAT32 partition with DIRS and copies (source, path on it), wrapped
+// in a GPT disk image in out.
+fn image(out: &Path, copies: Vec<(PathBuf, String)>) -> Result<PathBuf, String> {
+    let part = out.join("part.img");
+    let _ = fs::remove_file(&part);
+    let kib = PART_KIB.to_string();
+    run(Command::new("mkfs.fat").args(["-F", "32", "-s", "1", "-n", "MTOS", "-C"]).arg(&part).arg(&kib).stdout(Stdio::null()))?;
+    let img = |s: &str| format!("::{s}");
+    run(Command::new("mmd").arg("-i").arg(&part).args(DIRS.map(img)))?;
     for (src, dst) in copies {
         run(Command::new("mcopy").arg("-o").arg("-i").arg(&part).arg(src).arg(img(&dst)))?;
     }
@@ -293,6 +322,37 @@ const EXPECT: [&str; 32] = [
     "sys-virtio-blk: blk0: ",
 ];
 
+// What the aarch64 boot must print: its checks up to the first driver.
+const EXPECT_AARCH64: [&str; 27] = [
+    "MTOS boot ok",
+    "mtoskrnl ok",
+    "hal: vectors ok",
+    "dt: ",
+    "mem: ",
+    "vm: ",
+    "ts: timer ",
+    "hal: user copy fixup ok",
+    "hal: paging ok",
+    "vm: heap ok",
+    "vm: dma ok",
+    "vm: mmio ok",
+    "ts: sleep ok",
+    "ts: preempt futex ok",
+    "ts: dpc ok",
+    "ts: ring ok",
+    "ns: walk read ok",
+    "msg: async reply ok",
+    "msg: async read ok",
+    "ps: user process ok",
+    "sv: dev ok",
+    "sv: pipe ok",
+    "sv: srv post ok",
+    "sv: env vol ok",
+    "sv: proc ok",
+    "sv: net ok",
+    "drv: load unload ok",
+];
+
 // Then sm.exe and cmd.exe: each line to wait for, and what to type at
 // COM1 once it comes. Nothing expected may be in what was typed, as
 // \dev\cons echoes it.
@@ -342,17 +402,43 @@ pub fn run_qemu(root: &Path) -> Result<(), String> {
     run(&mut qemu(root)?)
 }
 
-pub fn test_qemu(root: &Path) -> Result<(), String> {
-    let monitor = root.join("target/mtos-amd64/monitor.sock");
+// Builds the aarch64 image and returns QEMU virt/AAVMF set to boot it,
+// the PL011 on stdio.
+fn qemu_aarch64(root: &Path) -> Result<Command, String> {
+    let disk = build_aarch64(root)?;
+    let code = env::var("AAVMF_CODE").unwrap_or("/usr/share/AAVMF/AAVMF_CODE.fd".into());
+    let vars_src = env::var("AAVMF_VARS").unwrap_or("/usr/share/AAVMF/AAVMF_VARS.fd".into());
+    let vars = root.join("target/mtos-aarch64/vars.fd");
+    fs::copy(&vars_src, &vars).map_err(|e| format!("{vars_src}: {e}"))?;
+    // edk2 publishes the device tree only when QEMU gives it no ACPI.
+    let mut c = Command::new("qemu-system-aarch64");
+    c.args(["-machine", "virt,acpi=off", "-cpu", "cortex-a72", "-m", "256M", "-smp", "1"])
+        .args(["-nodefaults", "-serial", "stdio", "-no-reboot"])
+        .arg("-drive")
+        .arg(format!("if=pflash,format=raw,readonly=on,file={code}"))
+        .arg("-drive")
+        .arg(format!("if=pflash,format=raw,file={}", vars.display()))
+        .arg("-drive")
+        .arg(format!("if=none,id=disk,format=raw,file={}", disk.display()))
+        .args(["-device", "virtio-blk-pci,drive=disk"]);
+    Ok(c)
+}
+
+/// Boots the image and waits for each expected line: amd64 through the
+/// cmd.exe session, aarch64 (-a) through the kernel's checks.
+pub fn test_qemu(root: &Path, aarch64: bool) -> Result<(), String> {
+    let arch = if aarch64 { "aarch64" } else { "amd64" };
+    let monitor = root.join(format!("target/mtos-{arch}/monitor.sock"));
     let _ = fs::remove_file(&monitor);
-    let mut child = qemu(root)?
+    let mut c = if aarch64 { qemu_aarch64(root)? } else { qemu(root)? };
+    let mut child = c
         .args(["-display", "none"])
         .arg("-monitor")
         .arg(format!("unix:{},server=on,wait=off", monitor.display()))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("qemu-system-x86_64: {e}"))?;
+        .map_err(|e| format!("{:?}: {e}", c.get_program()))?;
 
     let mut serial = child.stdin.take().ok_or("no qemu stdin")?;
     let (tx, rx) = mpsc::channel();
@@ -366,7 +452,10 @@ pub fn test_qemu(root: &Path) -> Result<(), String> {
     });
 
     let deadline = Instant::now() + Duration::from_secs(60);
-    let steps: Vec<(&str, &str)> = EXPECT.iter().map(|e| (*e, "")).chain(SESSION).collect();
+    let steps: Vec<(&str, &str)> = match aarch64 {
+        true => EXPECT_AARCH64.iter().map(|e| (*e, "")).collect(),
+        false => EXPECT.iter().map(|e| (*e, "")).chain(SESSION).collect(),
+    };
     let mut next = 0;
     let mut err = None;
     while next < steps.len() {

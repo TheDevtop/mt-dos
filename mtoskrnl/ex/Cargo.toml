@@ -14,9 +14,8 @@ base-abi = { path = "../../base/abi" }
 base-bootabi = { path = "../../base/bootabi" }
 base-proto = { path = "../../base/proto" }
 mtoskrnl-drv = { path = "../drv" }
+mtoskrnl-hal = { path = "../hal" }
 mtoskrnl-hal-core = { path = "../hal/core" }
-mtoskrnl-hal-fw-acpi = { path = "../hal/fw/acpi" }
-mtoskrnl-hal-plat-vm = { path = "../hal/plat/vm" }
 mtoskrnl-ke-ts = { path = "../ke/ts" }
 mtoskrnl-ke-vm = { path = "../ke/vm" }
 mtoskrnl-msg = { path = "../msg" }
@@ -30,9 +29,3 @@ mtoskrnl-sv-pipe = { path = "../sv/pipe" }
 mtoskrnl-sv-proc = { path = "../sv/proc" }
 mtoskrnl-sv-srv = { path = "../sv/srv" }
 mtoskrnl-sv-vol = { path = "../sv/vol" }
-
-[target.'cfg(target_arch = "x86_64")'.dependencies]
-mtoskrnl-hal-cpu-amd64 = { path = "../hal/cpu/amd64" }
-
-[target.'cfg(target_arch = "aarch64")'.dependencies]
-mtoskrnl-hal-cpu-aarch64 = { path = "../hal/cpu/aarch64" }

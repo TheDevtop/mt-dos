@@ -30,11 +30,6 @@ use mtoskrnl_ns::{MtFid, Namespace};
 
 pub use startup::Startup;
 
-#[cfg(target_arch = "x86_64")]
-const MACHINE: u16 = elf64::EM_X86_64;
-#[cfg(target_arch = "aarch64")]
-const MACHINE: u16 = elf64::EM_AARCH64;
-
 /// Thread 0's stack, and MtCreateThread's when it asks for 0.
 pub const STACK_SIZE: usize = 1024 * 1024;
 const STACK_MAX: usize = 256 * 1024 * 1024;
@@ -203,7 +198,7 @@ fn prot_of(flags: u32) -> u32 {
 
 /// Validates bytes as an MtOS image of kind and makes its file section.
 pub fn image(bytes: &[u8], kind: u32) -> Result<Image, MtStatus> {
-    let elf = elf64::parse(bytes, MACHINE, kind)?;
+    let elf = elf64::parse(bytes, mtoskrnl_hal::ELF_MACHINE, kind)?;
     let segs: Vec<Seg> = elf
         .segments()
         .filter(|p| p.p_type == PT_LOAD)

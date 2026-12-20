@@ -1,9 +1,8 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use core::arch::global_asm;
-use core::sync::atomic::{AtomicUsize, Ordering};
 
-use mtoskrnl_hal_core::USER_VA_END;
+use mtoskrnl_hal_core::{USER_VA_END, handlers};
 
 use crate::cpu::{MSR_EFER, MSR_FMASK, MSR_GS_BASE, MSR_KERNEL_GS_BASE, MSR_LSTAR, MSR_STAR, rdmsr, wrmsr};
 use crate::trap::{KCODE, UDATA};
@@ -34,7 +33,6 @@ struct CpuLocal {
 }
 
 static mut CPU0: CpuLocal = CpuLocal { kernel_rsp: 0, user_rsp: 0 };
-static HANDLER: AtomicUsize = AtomicUsize::new(0);
 
 // IF, TF, DF and AC are cleared on entry.
 const FMASK: u64 = 1 << 9 | 1 << 8 | 1 << 10 | 1 << 18;
@@ -79,10 +77,6 @@ unsafe extern "C" {
     fn mtos_syscall_entry();
 }
 
-pub fn set_syscall_handler(f: fn(&mut SyscallFrame)) {
-    HANDLER.store(f as usize, Ordering::Release);
-}
-
 /// Sets the stack SYSCALL and Ring 3 interrupts switch to on this CPU.
 ///
 /// # Safety
@@ -99,15 +93,11 @@ pub unsafe fn set_kernel_stack(rsp: u64) {
 
 #[unsafe(no_mangle)]
 extern "C" fn mtos_syscall_dispatch(f: &mut SyscallFrame) {
-    let h = HANDLER.load(Ordering::Acquire);
-    if h == 0 {
-        f.rax = base_abi::MTOS_ERR_UNSUPPORTED as u64;
-    } else {
-        // SAFETY: HANDLER only ever holds a fn(&mut SyscallFrame) stored by
-        // set_syscall_handler.
-        let h: fn(&mut SyscallFrame) = unsafe { core::mem::transmute(h) };
-        h(f);
-    }
+    let a = [f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9].map(|r| r as usize);
+    f.rax = match handlers() {
+        Some(h) => h.syscall(f.rax as u32, a) as u64,
+        None => base_abi::MTOS_ERR_UNSUPPORTED as u64,
+    };
     // SYSRET to a non-canonical rip would fault in Ring 0; send the thread
     // to a guaranteed user-mode fault instead.
     if f.rip >= USER_VA_END as u64 {

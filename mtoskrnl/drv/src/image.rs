@@ -16,10 +16,6 @@ pub const PAGE: usize = 4096;
 // The largest image loaded.
 const IMAGE_MAX: usize = 256 * 1024 * 1024;
 
-#[cfg(target_arch = "x86_64")]
-const R_RELATIVE: u32 = 8;
-#[cfg(target_arch = "aarch64")]
-const R_RELATIVE: u32 = 1027;
 const RELA_LEN: u64 = 24;
 
 pub struct Image {
@@ -124,7 +120,7 @@ impl Image {
         for i in 0..size / RELA_LEN {
             let e = rela.checked_add(i * RELA_LEN).and_then(|e| e.checked_sub(lo)).ok_or(MTOS_ERR_BAD_FORMAT)? as usize;
             let (off, info, addend) = (self.read_u64(e)?, self.read_u64(e + 8)?, self.read_u64(e + 16)?);
-            if info as u32 != R_RELATIVE {
+            if info as u32 != mtoskrnl_hal::R_RELATIVE {
                 return Err(MTOS_ERR_BAD_FORMAT);
             }
             let end = off.checked_add(8).ok_or(MTOS_ERR_BAD_FORMAT)?;

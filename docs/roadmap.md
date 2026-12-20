@@ -24,6 +24,7 @@ Keep these passing at every step:
 - [x] `cargo xtask check-elf` — Valid `base_rtl::elf64` 10-point check, `-z separate-code`, $\text{W} \oplus \text{X}$, non-exec `PT_GNU_STACK`, `DT_RELA` only, `PT_NOTE` (`namesz = 5`, exact `MT_KIND_KRNL`/`EXE`/`DLL`/`SYS`), zero `DT_NEEDED`/`PT_TLS`/`DT_INIT_ARRAY`/undefs on `mtoskrnl.exe` & `sys-*.sys`, zero `DT_NEEDED`/`PT_TLS` on `mtos.dll`, and `sm.exe`/`cmd.exe` linking **only `mtos.dll`** (`xtask/src/elf.rs`: `base_rtl::elf64::parse` plus the per-kind rules on the amd64 images `build` leaves in `target/`; every exe must have exactly `DT_NEEDED` `mtos.dll`)
 - [x] `cargo xtask check-aarch64` — Compile-checks `bootaa64.efi`, `mtoskrnl.exe` (`aarch64` QEMU `virt`), `mtos.dll`, `sys-virtio-blk.sys`, `sys-fat.sys`, `sm.exe`, `cmd.exe` (excludes `amd64`-only `sys-ps2kbd.sys`, **11A**, **22B**)
 - [x] `cargo xtask test-qemu` — Automated `amd64` QEMU/OVMF boot over shared GPT FAT32 image (**23B**) and interactive `COM1` RX smoke tests (**22B**)
+- [x] `cargo xtask test-qemu -a` — `aarch64` QEMU `virt` (`cortex-a72`, AAVMF, `acpi=off`) boot through the kernel self-checks up to driver load/unload
 
 ---
 
@@ -100,7 +101,7 @@ Complete slices strictly in order (**Slice 0 → Slice 6**):
 
 Bring MtOS from `aarch64` compile-check up to running interactively on real Raspberry Pi 4 and Pi 400 hardware. The DoD runs on a Pi 400: the Pi UEFI firmware (Device Tree mode) lives alone on the microSD card and boots `\EFI\BOOT\BOOTAA64.EFI` from the shared GPT FAT32 image (**23B**) on a USB 3 SSD, so the path to `C:\` (PCIe → VL805 xHCI → USB mass storage) is Ring 0 `boot.bnd` drivers:
 
-- [ ] Complete `mtoskrnl-hal-cpu-aarch64` for live EL1 execution (MMU/page tables, exceptions, timers, `TPIDR_EL0`, cache clean/invalidate for non-coherent DMA **21A**, `svc #0` syscall trap stubs in `mtdll-sys`, PAN + fault-fixup)
+- [x] Complete `mtoskrnl-hal-cpu-aarch64` for live EL1 execution (MMU/page tables, exceptions, timers, `TPIDR_EL0`, cache clean/invalidate for non-coherent DMA **21A**, `svc #0` syscall trap stubs in `mtdll-sys`, PAN + fault-fixup; brings `mtoskrnl-hal`, which hides the target behind one set of names so `mtoskrnl-ex` has no `cfg(target_arch)`, the portable `HalHandlers`/`Trap`/`Irq` hook, GICv2 + IRQL in `GICC_PMR` in the CPU crate, `ldtrb`/`sttrb` user copies with PAN where present, and `test-qemu -a`)
 - [ ] Complete `mtoskrnl-hal-fw-dt` (consuming `base_rtl::fdt` **31A**) and `mtoskrnl-hal-plat-rpi` (BCM2711 GIC/interrupt controller, timers, clocks, mailboxes incl. the VL805 xHCI reset notify, BCM2711 PCIe root complex behind the HAL PCI config access, `dma_constraints` for the PCIe inbound window below 3 GiB, power/reboot)
 - [ ] Finalize `bootaa64.efi` (`boot/efi`, `boot/vid`) for Pi 4 / 400 UEFI firmware: EL2→EL1h drop (`HCR_EL2.E2H`, `CNTVOFF_EL2`, `MDCR_EL2`, `CPTR_EL2`, `VBAR_EL1`, `TGran4`/`PARange`), `base_rtl::fdt` UART discovery (`Pl011` / `MiniUart`), separate MMIO/FB map, loaded by the Pi UEFI firmware on microSD from the shared GPT FAT32 image (**23B**) on the USB 3 SSD
 - [ ] Working early console via Pi UART and GOP framebuffer output (`\dev\cons`)

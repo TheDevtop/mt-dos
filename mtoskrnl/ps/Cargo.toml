@@ -7,6 +7,7 @@ edition.workspace = true
 base-abi = { path = "../../base/abi" }
 base-proto = { path = "../../base/proto" }
 base-rtl = { path = "../../base/rtl" }
+mtoskrnl-hal = { path = "../hal" }
 mtoskrnl-hal-core = { path = "../hal/core" }
 mtoskrnl-ke-ts = { path = "../ke/ts" }
 mtoskrnl-mm = { path = "../mm" }

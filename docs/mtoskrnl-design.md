@@ -22,7 +22,7 @@
 
 In addition to all global rules in `mtos-design.md`, `mtoskrnl.exe` and its Ring 0 drivers MUST satisfy:
 
-1. **Architecture Isolation:** No architecture-specific registers, instructions, port I/O, page-table constants, interrupt-controller logic, ACPI/DT parsing, or hardcoded physical addresses outside `mtoskrnl/hal/*`.
+1. **Architecture Isolation:** No architecture-specific registers, instructions, port I/O, page-table constants, interrupt-controller logic, ACPI/DT parsing, or hardcoded physical addresses outside `mtoskrnl/hal/*`. Only the HAL contains architecture-specific code: every crate above it is portable and has no `cfg(target_arch)`, reaching per-architecture values (e.g. `ELF_MACHINE`, `R_RELATIVE`) and bring-up through `mtoskrnl-hal`.
 2. **Compiler & Linker Safety (`tgt/`):** `"relocation-model": "pic"`, `"disable-redzone": true` (mandatory on `amd64` Ring 0), `"panic-strategy": "abort"`, `-z separate-code`, `-z max-page-size=4096`, `-z noexecstack`. SIMD/FP disabled unless HAL saves/restores FP state explicitly. Zero `DT_NEEDED`, no `PT_TLS`, no `DT_INIT_ARRAY`.
 3. **Strict Memory Protection:** Strict $\text{W} \oplus \text{X}$ (`RX`/`R`/`RW`, never `RWX`) on `mtoskrnl.exe` and every `sys-*.sys` module, with guard pages around `sys-*.sys` regions and below the 128 KiB (256 KiB debug) kernel boot stack.
 4. **No Config Parsing in Ring 0 (3A):** Kernel **never** parses TOML or configuration files.
@@ -42,6 +42,7 @@ In addition to all global rules in `mtos-design.md`, `mtoskrnl.exe` and its Ring
 | Layer | Crates | Responsibility | `unsafe` Policy |
 | :--- | :--- | :--- | :--- |
 | **Layer 0c–0d** | `mtoskrnl-hal-core`, `mtoskrnl-hal-cpu-{amd64,aarch64}`, `mtoskrnl-hal-fw-{acpi,dt}`, `mtoskrnl-hal-plat-{pc,vm,rpi}` | CPU, Platform & Firmware traits; `Irql` spinlocks + global lock-rank checks; `base-bootabi` consumer; MADT ISO (**22B**), `base_rtl::fdt` (**31A**), COM1 RX (**22B**) | Minimal audited (`SAFETY.md`) |
+| **Layer 0e** | `mtoskrnl-hal` (`mtoskrnl/hal`) | The target's CPU crate, firmware tables and platform behind one set of names, so nothing above the HAL has a `cfg(target_arch)` | Minimal audited (`SAFETY.md`) |
 | **Layer 1a** | `mtoskrnl-ke-vm` (`mtoskrnl/ke/vm`) | PFN DB, page tables, non-blocking kernel heap (the kernel's global allocator), DMA (align/mask/sync), MMIO, async bounce buffers (**17A**) | Minimal audited (`SAFETY.md`) |
 | **Layer 1b** | `mtoskrnl-ke-ts` (`mtoskrnl/ke/ts`) | `PerCpu` scheduler (heap-allocated threads and queues), DPC queues, private futexes (**18A**), per-thread completion rings (**17A**) | Minimal audited (`SAFETY.md`) |
 | **Layer 2a** | `mtoskrnl-mm` (`mtoskrnl/mm`) | User VADs, `MtReserveRange` (**13A**), eager `Tread` COW file-backed sections (**13A**), `mtos.dll` cache, `BackingPager` hook | Minimal audited (`SAFETY.md`) |
@@ -159,6 +160,12 @@ pub trait HalCpuCore: Sync {
 pub fn set_cpu(c: &'static &'static dyn HalCpuCore);
 pub fn cpu() -> &'static dyn HalCpuCore;
 ```
+
+Traps, interrupts and system calls reach the kernel through one portable hook: `mtoskrnl-ex` registers a `HalHandlers` (`trap(&Trap)`, `irq(Irq, from_user)`, `syscall(nr, [usize; 6]) -> usize`) with `set_handlers`. A `Trap` carries a `TrapKind` (`PageFault`, `DoubleFault` on amd64 only, `Other`), the architecture's code and detail (amd64 vector and error code; aarch64 `ESR_EL1.EC` and `ESR_EL1`), the pc, the faulting address and whether user mode trapped; an `Irq` is `Timer`, `Dispatch` or `Device(slot)`. The HAL decodes the syscall registers (amd64 `rax` + `rdi, rsi, rdx, r10, r8, r9`; aarch64 `x8` + `x0`–`x5`).
+
+`mtoskrnl-hal` (`mtoskrnl/hal`) picks the target's CPU crate, firmware tables and platform, and gives the kernel the same names on each: `ELF_MACHINE` and `R_RELATIVE` (for the `mtoskrnl-ps` and `mtoskrnl-drv` loaders), and for `mtoskrnl-ex` `CPU`, `HZ`, `early(info)` (registers the CPU, starts the `BootInfo` console), `console()`, `init(info, out)` (trap tables; MADT or DT), `boot_root()`, `init_interrupts(map)` (maps the IOAPIC or GIC through `vm::map_mmio`), `init_timer()`, `enable_interrupts()`, `intc_version()`, `route_irq(irq, slot)`/`unroute_irq(irq)` (amd64: an ISA IRQ through the MADT overrides; aarch64: a GIC SPI's INTID, level-triggered), and the self-checks' user-mode code (`user_test()`, `USER_UNDEF`).
+
+**aarch64 (`mtoskrnl-hal-cpu-aarch64`):** EL1h on `SP_EL1`. TTBR1 keeps the kernel half; TTBR0 is narrowed to 47 bits (`T0SZ = 17`, ending at `USER_VA_END`) and holds only user tables, all ASID 0, with non-global user leaves dropped on every switch. Vectors save the whole register file and refuse to push into a kernel stack's guard, reporting the overflow from a static stack. GICv2 (GIC-400, also QEMU `virt`'s default) lives in the CPU crate like amd64's LAPIC: the `Irql` is mirrored into `GICC_PMR`, the virtual timer's PPI 27 and the dispatch SGI share a priority below devices, so `Dispatch` holds both pending and `Device` holds devices. The clock is `CNTVCT_EL0` at `CNTFRQ_EL0`. User copies use `ldtrb`/`sttrb`, checked as EL0 accesses whatever PAN says, with a fixup on those two instructions; PAN is turned on where present (ARMv8.1; the Pi 4's Cortex-A72 has none). Executable mappings clean and invalidate the caches through the HHDM alias. `get_random` uses `RNDR` where present (ARMv8.5; not the A72), else `MTOS_ERR_UNSUPPORTED`.
 
 `HalPlatform` retains `interrupt_controller()`, `timer()`, `early_console()` (extended with non-blocking `try_read_byte(&self) -> Option<u8>` for **22B** COM1 RX), `dma_constraints()`, `unsafe fn map_mmio(...)`, `power_off()`, and `reboot()`. `HalFirmware` consumes `base_bootabi::BootInfo` (**30B**).
 
@@ -506,7 +513,7 @@ pub type DriverEntryFn = extern "C" fn(
 ## 8. Boot Sequence & Kernel Initialization (`boot/efi` -> `mtoskrnl/ex`)
 
 1. **UEFI Bootloader (`bootx64.efi` / `bootaa64.efi`):** Validates `mtoskrnl.exe` (`MT_KIND_KRNL`) + `boot.bnd` (`sys-virtio-blk.sys`, `sys-fat.sys`), separates RAM HHDM and MMIO maps, exits boot services, jumps with `BootInfo`.
-2. **Phase 0 (`mtoskrnl-ex`):** Initialize `mtoskrnl-hal-core` (`early_console` TX/RX up first) -> `mtoskrnl-ke-vm` (PFN DB from the `BootInfo` memory map, remove identity trampoline, reclaim `BootReclaimable`, start the heap; route page faults to it) -> `mtoskrnl-ke-ts` (`PerCpu`, scheduler, DPCs on the heap) -> `mtoskrnl-mm` -> `mtoskrnl-msg` -> `mtoskrnl-ns` -> `mtoskrnl-ps`.
+2. **Phase 0 (`mtoskrnl-ex`):** Initialize the HAL through `mtoskrnl-hal` (`early`: CPU and console; `init`: trap tables, MADT or DT) -> `mtoskrnl-ke-vm` (PFN DB from the `BootInfo` memory map, remove identity trampoline, reclaim `BootReclaimable`, start the heap; route page faults to it) -> `mtoskrnl-ke-ts` (`PerCpu`, scheduler, DPCs on the heap) -> `mtoskrnl-mm` -> `mtoskrnl-msg` -> `mtoskrnl-ns` -> `mtoskrnl-ps`.
 3. **Phase 1 (`mtoskrnl-ex`):**
    * Wire `SyscallHandler`.
    * Initialize `mtoskrnl-drv` + built-in servers (`\proc\`, `\env\`, `\srv\`, `\vol\`, `\pipe\`, `\dev\`, `\net\`), wire `EndpointPublisher`, `ProcessHook`, mount `\dev\kdrv`, and start the poller (COM1 input, network timers).
@@ -527,4 +534,5 @@ pub type DriverEntryFn = extern "C" fn(
 * `cargo xtask check-elf`: Validates `mtoskrnl.exe` (`MT_KIND_KRNL`), `sys-virtio-blk.sys`, `sys-fat.sys`, and `amd64`-only `sys-ps2kbd.sys`.
 * `cargo xtask check-aarch64`: Compile-checks `mtoskrnl.exe` (`aarch64` QEMU `virt`), `bootaa64.efi`, `mtos.dll`, `sys-virtio-blk.sys`, `sys-fat.sys` (excludes `sys-ps2kbd.sys`, **11A** / **22B**).
 * `cargo xtask test-qemu`: Automated QEMU/OVMF `amd64` smoke test covering `COM1` RX, `cmd.exe` commands, and `a.exe | b.exe`.
+* `cargo xtask test-qemu -a`: Boots `bootaa64.efi` and `mtoskrnl.exe` on QEMU `virt` (`cortex-a72`, AAVMF, `acpi=off` so the firmware publishes the DT) and waits for every self-check up to driver load/unload (`sys-test.sys`); Phase 1 has no aarch64 disk driver yet.
 * **Deferred past M1:** Phase 2 `BackingPager` (**4A**), SMP/IPI (**5A**), driver crypto (**9C**), live NIC + IPv4 TCP/UDP (**24A**), `MTOS_WAIT_SHARED` (**18A**), bare-metal `mtoskrnl-hal-plat-pc` & Pi 4 `mtoskrnl-hal-plat-rpi`, in-house TCP/IP stack.

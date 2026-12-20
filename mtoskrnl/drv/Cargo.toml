@@ -8,6 +8,7 @@ base-abi = { path = "../../base/abi" }
 base-kabi = { path = "../../base/kabi" }
 base-proto = { path = "../../base/proto" }
 base-rtl = { path = "../../base/rtl" }
+mtoskrnl-hal = { path = "../hal" }
 mtoskrnl-hal-core = { path = "../hal/core" }
 mtoskrnl-ke-ts = { path = "../ke/ts" }
 mtoskrnl-ke-vm = { path = "../ke/vm" }

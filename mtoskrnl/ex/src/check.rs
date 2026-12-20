@@ -11,7 +11,6 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::arch::global_asm;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
@@ -22,8 +21,8 @@ use base_abi::{
 };
 use base_bootabi::{BootInfo, Bundle, HHDM_BASE, KERNEL_VIRT_BASE, MMIO_BASE};
 use base_proto::{ClientId, OREAD, ORDWR, QID_DIR, QID_FILE, Qid, ReqCtx, Server, Stat, WalkResult};
-use mtoskrnl_hal_core::{HalCpuCore, PhysAddr, VirtAddr};
-use mtoskrnl_hal_cpu_amd64::{self as hal, CPU, paging};
+use mtoskrnl_hal as hal;
+use mtoskrnl_hal_core::{PhysAddr, Prot, VirtAddr, cpu};
 use mtoskrnl_ke_ts as ts;
 use mtoskrnl_ke_vm as vm;
 use mtoskrnl_msg::{self as msg, ChannelId, Endpoint, KERNEL, Served};
@@ -43,10 +42,10 @@ fn kphys(info: &BootInfo, va: usize) -> PhysAddr {
 }
 
 fn paging_ok(info: &BootInfo) -> bool {
-    let root = PhysAddr(hal::read_cr3());
+    let root = vm::kernel_root();
     let page = (&raw mut TEST_PAGE) as usize;
-    // SAFETY: CR3 is the bootloader's hierarchy; its tables are RAM in the HHDM.
-    let pa = unsafe { paging::translate(root, VirtAddr(page), info.hhdm_offset) };
+    // SAFETY: the kernel root's tables are RAM in the HHDM.
+    let pa = unsafe { cpu().translate(root, VirtAddr(page)) };
     if pa != Some(kphys(info, page)) {
         return false;
     }
@@ -58,10 +57,10 @@ fn paging_ok(info: &BootInfo) -> bool {
         (next <= 3).then(|| kphys(info, t))
     };
     let alias = MMIO_BASE as usize + (1 << 44);
-    let flags = paging::PTE_W | paging::PTE_NX;
+    let prot = Prot { write: true, exec: false, user: false, device: false };
     // SAFETY: alias lies in the unused upper MMIO window; it maps a kernel
     // page we own, so the alias cannot break anything.
-    if unsafe { paging::map_4k(root, VirtAddr(alias), pa.unwrap(), flags, info.hhdm_offset, &mut alloc) }.is_err() {
+    if unsafe { cpu().map_page(root, VirtAddr(alias), pa.unwrap(), prot, &mut alloc) }.is_err() {
         return false;
     }
     // SAFETY: alias now maps TEST_PAGE; both views are only touched here.
@@ -87,19 +86,9 @@ fn dma_ok() -> bool {
     ok
 }
 
-fn mmio_ok(ioapic: u32) -> bool {
-    // SAFETY: the MADT puts an IOAPIC at this address; we only read its
-    // version register.
-    let Ok(va) = (unsafe { vm::map_mmio(PhysAddr(ioapic as u64), 0x20) }) else {
-        return false;
-    };
-    // SAFETY: va maps the IOAPIC's IOREGSEL (+0) and IOWIN (+0x10).
-    let v = unsafe {
-        (va.0 as *mut u32).write_volatile(1);
-        ((va.0 + 0x10) as *const u32).read_volatile()
-    };
-    // The mapping stays: the HAL routes IRQs through it.
-    v & 0xFF != 0 && v != u32::MAX
+// The interrupt controller, mapped by vm::map_mmio, answers.
+fn mmio_ok() -> bool {
+    hal::intc_version().is_some_and(|v| v != 0 && v != u32::MAX)
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -133,9 +122,9 @@ fn completer(tid: usize) {
 }
 
 fn sleep_ok() -> bool {
-    let t0 = CPU.monotonic_ns();
+    let t0 = cpu().monotonic_ns();
     ts::sleep(20_000_000);
-    CPU.monotonic_ns() - t0 >= 20_000_000
+    cpu().monotonic_ns() - t0 >= 20_000_000
 }
 
 fn threads_ok() -> bool {
@@ -328,145 +317,6 @@ fn async_read_ok(n: &mut Namespace) -> bool {
     ok
 }
 
-// The stand-in mtos.dll's code, entered as LdrInitializeThunk with rdi =
-// MtStartupInfo and rsi = the exe's base. It exits with 42 if every step
-// works, else with the number of the step that failed. The last part
-// leaves a thread blocked forever in MtWaitAddress for MtExitProcess
-// to kill.
-global_asm!(
-    ".pushsection .rodata.mtos_usertest, \"a\"",
-    ".global mtos_usertest_start",
-    "mtos_usertest_start:",
-    "mov r12, rdi",
-    "mov r13, rsi",
-    // argc 2: spin in MtQueryTime(NULL, NULL) until killed.
-    "cmp dword ptr [r12 + 20], 2",
-    "je 40f",
-    // 1: startup info: version, argc, argv[0] == "test".
-    "mov edi, 1",
-    "cmp dword ptr [r12], 1",
-    "jne 90f",
-    "cmp dword ptr [r12 + 20], 1",
-    "jne 90f",
-    "mov rax, [r12 + 24]",
-    "cmp qword ptr [rax + 8], 4",
-    "jne 90f",
-    "mov rax, [rax]",
-    "cmp dword ptr [rax], 0x74736574",
-    "jne 90f",
-    // 2: the exe is mapped at rsi.
-    "mov edi, 2",
-    "cmp dword ptr [r13], 0x464c457f",
-    "jne 90f",
-    // 3: MtCreateSection(4096, R|W, MTOS_INVALID_FID, &sec).
-    "sub rsp, 64",
-    "mov edi, 4096",
-    "mov esi, 3",
-    "mov edx, 0xffffffff",
-    "lea r10, [rsp]",
-    "mov eax, 32",
-    "syscall",
-    "mov edi, 3",
-    "test eax, eax",
-    "jnz 90f",
-    // 4: MtMapView(sec, 0, 4096, R|W, NULL, &va), then use it.
-    "mov rdi, [rsp]",
-    "xor esi, esi",
-    "mov edx, 4096",
-    "mov r10d, 3",
-    "xor r8d, r8d",
-    "lea r9, [rsp + 8]",
-    "mov eax, 33",
-    "syscall",
-    "mov edi, 4",
-    "test eax, eax",
-    "jnz 90f",
-    "mov rbx, [rsp + 8]",
-    "mov dword ptr [rbx], 1234",
-    "cmp dword ptr [rbx], 1234",
-    "jne 90f",
-    "mov dword ptr [rbx], 0",
-    // 6: MtCreateThread(exit 7) and MtWaitThread on it.
-    "lea rdi, [rip + 20f]",
-    "mov rsi, rbx",
-    "xor edx, edx",
-    "lea r10, [rsp + 16]",
-    "mov eax, 24",
-    "syscall",
-    "mov edi, 6",
-    "test eax, eax",
-    "jnz 90f",
-    "mov rdi, [rsp + 16]",
-    "mov rsi, -1",
-    "lea rdx, [rsp + 24]",
-    "mov eax, 25",
-    "syscall",
-    "mov edi, 7",
-    "test eax, eax",
-    "jnz 90f",
-    "cmp dword ptr [rsp + 24], 7",
-    "jne 90f",
-    // 8: a thread that blocks forever, given 20 ms to get there.
-    "lea rdi, [rip + 30f]",
-    "mov rsi, rbx",
-    "xor edx, edx",
-    "lea r10, [rsp + 32]",
-    "mov eax, 24",
-    "syscall",
-    "mov edi, 8",
-    "test eax, eax",
-    "jnz 90f",
-    "lea rdi, [rbx + 8]",
-    "xor esi, esi",
-    "xor edx, edx",
-    "mov r10d, 20000000",
-    "mov eax, 29",
-    "syscall",
-    "mov edi, 42",
-    "90:",
-    "mov eax, 23",
-    "syscall",
-    "ud2",
-    "20:",
-    "mov edi, 7",
-    "mov eax, 26",
-    "syscall",
-    "ud2",
-    "30:",
-    "mov r12, rdi",
-    "31:",
-    "mov rdi, r12",
-    "xor esi, esi",
-    "xor edx, edx",
-    "mov r10, -1",
-    "mov eax, 29",
-    "syscall",
-    "jmp 31b",
-    "40:",
-    "xor edi, edi",
-    "xor esi, esi",
-    "mov eax, 37",
-    "syscall",
-    "jmp 40b",
-    ".global mtos_usertest_end",
-    "mtos_usertest_end:",
-    ".popsection",
-);
-
-unsafe extern "C" {
-    static mtos_usertest_start: u8;
-    static mtos_usertest_end: u8;
-}
-
-fn user_code() -> &'static [u8] {
-    // SAFETY: the two symbols bracket the test code assembled above.
-    unsafe {
-        let s = &raw const mtos_usertest_start;
-        let e = &raw const mtos_usertest_end;
-        core::slice::from_raw_parts(s, e.offset_from(s) as usize)
-    }
-}
-
 /// A minimal MtOS image: one R|X PT_LOAD over the whole file, a note of
 /// kind, and code at 0x100 (also the entry).
 fn test_elf(kind: u32, code: &[u8]) -> Vec<u8> {
@@ -476,7 +326,7 @@ fn test_elf(kind: u32, code: &[u8]) -> Vec<u8> {
     let mut put = |off: usize, v: &[u8]| b[off..off + v.len()].copy_from_slice(v);
     put(0, &[0x7f, b'E', b'L', b'F', 2, 1, 1]);
     put(16, &3u16.to_le_bytes());
-    put(18, &62u16.to_le_bytes());
+    put(18, &hal::ELF_MACHINE.to_le_bytes());
     put(20, &1u32.to_le_bytes());
     put(24, &(CODE as u64).to_le_bytes());
     put(32, &64u64.to_le_bytes());
@@ -502,7 +352,7 @@ fn test_elf(kind: u32, code: &[u8]) -> Vec<u8> {
 
 // Runs the test exe with argv under a kernel process owning ns.
 fn spawn_test(mut ns: Namespace, argv: &[&str]) -> Result<Arc<Process>, MtStatus> {
-    let exe: &'static [u8] = Vec::leak(test_elf(MT_KIND_EXE, &[0x0f, 0x0b]));
+    let exe: &'static [u8] = Vec::leak(test_elf(MT_KIND_EXE, hal::USER_UNDEF));
     let chan = msg::open_channel(Arc::new(Served::new(OneFile::new("test.exe", exe))))?;
     ns.mount(chan, "\\t", MTOS_BIND_REPLACE, b"")?;
     let (fid, _) = ns.walk("\\t\\test.exe")?;
@@ -515,7 +365,7 @@ fn spawn_test(mut ns: Namespace, argv: &[&str]) -> Result<Arc<Process>, MtStatus
 }
 
 fn user_process() -> Result<i32, MtStatus> {
-    ps::load_mtdll(&test_elf(MT_KIND_DLL, user_code()))?;
+    ps::load_mtdll(&test_elf(MT_KIND_DLL, hal::user_test()))?;
     let child = spawn_test(Namespace::new(KERNEL), &["test"])?;
     ps::wait_process(&child, 5_000_000_000)
 }
@@ -812,10 +662,10 @@ fn proc_ok(boot: &Namespace) -> Result<bool, MtStatus> {
 
 /// Runs every check, printing a line for each that passes. boot is the
 /// kernel's namespace with Phase 1's servers mounted.
-pub fn run(o: &mut impl Write, boot: &Namespace, info: &BootInfo, ioapic: Option<u32>) {
+pub fn run(o: &mut impl Write, boot: &Namespace, info: &BootInfo) {
     let mut buf = [0u8; 8];
-    let low = hal::copy_from_user(&mut buf, VirtAddr(0x1000));
-    let high = hal::copy_from_user(&mut buf, VirtAddr(KERNEL_VIRT_BASE as usize));
+    let low = cpu().copy_from_user(&mut buf, VirtAddr(0x1000));
+    let high = cpu().copy_from_user(&mut buf, VirtAddr(KERNEL_VIRT_BASE as usize));
     if low == Err(MTOS_ERR_ACCESS) && high == Err(MTOS_ERR_ACCESS) {
         let _ = writeln!(o, "hal: user copy fixup ok");
     }
@@ -828,7 +678,7 @@ pub fn run(o: &mut impl Write, boot: &Namespace, info: &BootInfo, ioapic: Option
     if dma_ok() {
         let _ = writeln!(o, "vm: dma ok");
     }
-    if ioapic.is_some_and(mmio_ok) {
+    if mmio_ok() {
         let _ = writeln!(o, "vm: mmio ok");
     }
     if sleep_ok() {

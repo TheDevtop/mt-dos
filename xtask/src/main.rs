@@ -20,6 +20,7 @@ const BASE: &[&str] = &[
 ];
 
 const KRNL: &[&str] = &[
+    "mtoskrnl-hal",
     "mtoskrnl-hal-core",
     "mtoskrnl-hal-cpu-amd64",
     "mtoskrnl-hal-cpu-aarch64",
@@ -60,6 +61,20 @@ const DAG: &[(&str, &[&str])] = &[
     ("mtoskrnl-hal-plat-pc", &["mtoskrnl-hal-core", "base-bootabi", "base-abi", "mtoskrnl-hal-fw-acpi"]),
     ("mtoskrnl-hal-plat-vm", &["mtoskrnl-hal-core", "base-bootabi", "base-abi", "mtoskrnl-hal-fw-acpi"]),
     ("mtoskrnl-hal-plat-rpi", &["mtoskrnl-hal-core", "base-bootabi", "base-abi", "mtoskrnl-hal-fw-dt"]),
+    (
+        "mtoskrnl-hal",
+        &[
+            "mtoskrnl-hal-core",
+            "mtoskrnl-hal-cpu-amd64",
+            "mtoskrnl-hal-cpu-aarch64",
+            "mtoskrnl-hal-fw-acpi",
+            "mtoskrnl-hal-fw-dt",
+            "mtoskrnl-hal-plat-vm",
+            "base-bootabi",
+            "base-rtl",
+            "base-abi",
+        ],
+    ),
     ("mtoskrnl-ke-vm", &["mtoskrnl-hal-core", "base-bootabi", "base-abi", "base-rtl"]),
     ("mtoskrnl-ke-ts", &["mtoskrnl-ke-vm", "mtoskrnl-hal-core", "base-abi", "base-rtl"]),
     ("mtoskrnl-mm", &["mtoskrnl-ke-vm", "mtoskrnl-ke-ts", "mtoskrnl-hal-core", "base-abi", "base-rtl"]),
@@ -74,6 +89,7 @@ const DAG: &[(&str, &[&str])] = &[
             "base-proto",
             "mtoskrnl-ke-vm",
             "mtoskrnl-ke-ts",
+            "mtoskrnl-hal",
             "mtoskrnl-hal-core",
             "base-abi",
             "base-rtl",
@@ -86,6 +102,7 @@ const DAG: &[(&str, &[&str])] = &[
             "mtoskrnl-mm",
             "mtoskrnl-ke-vm",
             "mtoskrnl-ke-ts",
+            "mtoskrnl-hal",
             "mtoskrnl-hal-core",
             "mtoskrnl-msg",
             "base-proto",
@@ -189,12 +206,12 @@ fn main() -> ExitCode {
         }
         "font" => font::run(&root).err().into_iter().collect(),
         "build" => image::build(&root).err().into_iter().collect(),
-        "test-qemu" => image::test_qemu(&root).err().into_iter().collect(),
+        "test-qemu" => image::test_qemu(&root, args.get(1).is_some_and(|a| a == "-a")).err().into_iter().collect(),
         "run" => image::run_qemu(&root).err().into_iter().collect(),
         "check-aarch64" => image::check_aarch64(&root).err().into_iter().collect(),
         "check-elf" => elf::check(&root),
         _ => {
-            eprintln!("usage: cargo xtask check-deps|check-safety|check-elf|check-aarch64|build|run|test-qemu|font");
+            eprintln!("usage: cargo xtask check-deps|check-safety|check-elf|check-aarch64|build|run|test-qemu [-a]|font");
             return ExitCode::from(2);
         }
     };

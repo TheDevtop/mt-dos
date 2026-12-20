@@ -169,6 +169,7 @@ dependencies = [
  "base-kabi",
  "base-proto",
  "base-rtl",
+ "mtoskrnl-hal",
  "mtoskrnl-hal-core",
  "mtoskrnl-ke-ts",
  "mtoskrnl-ke-vm",
@@ -183,11 +184,8 @@ dependencies = [
  "base-bootabi",
  "base-proto",
  "mtoskrnl-drv",
+ "mtoskrnl-hal",
  "mtoskrnl-hal-core",
- "mtoskrnl-hal-cpu-aarch64",
- "mtoskrnl-hal-cpu-amd64",
- "mtoskrnl-hal-fw-acpi",
- "mtoskrnl-hal-plat-vm",
  "mtoskrnl-ke-ts",
  "mtoskrnl-ke-vm",
  "mtoskrnl-mm",
@@ -204,6 +202,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mtoskrnl-hal"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-bootabi",
+ "base-rtl",
+ "mtoskrnl-hal-core",
+ "mtoskrnl-hal-cpu-aarch64",
+ "mtoskrnl-hal-cpu-amd64",
+ "mtoskrnl-hal-fw-acpi",
+ "mtoskrnl-hal-fw-dt",
+ "mtoskrnl-hal-plat-vm",
+]
+
+[[package]]
 name = "mtoskrnl-hal-core"
 version = "0.1.0"
 dependencies = [
@@ -214,6 +227,11 @@ dependencies = [
 [[package]]
 name = "mtoskrnl-hal-cpu-aarch64"
 version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-bootabi",
+ "mtoskrnl-hal-core",
+]
 
 [[package]]
 name = "mtoskrnl-hal-cpu-amd64"
@@ -304,6 +322,7 @@ dependencies = [
  "base-abi",
  "base-proto",
  "base-rtl",
+ "mtoskrnl-hal",
  "mtoskrnl-hal-core",
  "mtoskrnl-ke-ts",
  "mtoskrnl-mm",

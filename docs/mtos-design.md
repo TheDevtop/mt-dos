@@ -2,7 +2,7 @@
 
 | Field | Value |
 | :--- | :--- |
-| **System Name** | MtOS (*OS for Modern Times*) |
+| **System Name** | MtOS (*Modern Technology Operating System*) |
 | **Kernel Binary** | `mtoskrnl.exe` (built from `mtoskrnl/ex`, crate `mtoskrnl-ex`) |
 | **Runtime Binary** | `mtos.dll` (built from `mtdll/dll`, crate `mtdll-dll`) |
 | **Document Version** | 2.1 (Reconciled with Decisions `1A`–`12A` and `13A`–`33A` / `22B`) |
@@ -23,7 +23,7 @@
 
 ## 1. Design Philosophy & Core Principles
 
-MtOS (*OS for Modern Times*) blends three distinct ideas into a minimal, single-user, safe-Rust-first 64-bit operating system:
+MtOS (*Modern Technology Operating System*) blends three distinct ideas into a minimal, single-user, safe-Rust-first 64-bit operating system:
 
 1. **Plan 9-Style Uniform Namespace with Classic Windows Ergonomics:**
    Every OS resource—processes, environment variables, pipes, devices, networking, and published IPC services—lives as files under the virtual system root `\`. Classic disk volumes remain clean drive-letter roots (`A:`–`Z:`) stored as sibling namespace keys rather than nested symlinks or Unix-style root mounts. Backslash (`\`) is the sole canonical separator.
@@ -174,7 +174,8 @@ mtoskrnl/                        # Kernel workspace -> outputs mtoskrnl.exe
   ke/
     vm/       (mtoskrnl-ke-vm)   # Layer 1a: PFN DB, page tables, kernel heap, DMA/MMIO
     ts/       (mtoskrnl-ke-ts)   # Layer 1b: scheduler, DPCs, futex wait queues
-  hal/                          # Layer 0: CPU, Platform & Firmware abstraction
+  hal/      (mtoskrnl-hal)      # Layer 0: CPU, Platform & Firmware abstraction; the crate here
+                                # picks the target's cpu/fw/plat behind one set of names
     core/     (mtoskrnl-hal-core)         # Traits & arch-neutral types only
     cpu/
       amd64/  (mtoskrnl-hal-cpu-amd64)
@@ -278,13 +279,14 @@ Specified in full by `fsdir-design.md`.
 | **0d** | `mtoskrnl-hal-cpu-{amd64,aarch64}` | `mtoskrnl/hal/cpu/*` | `mtoskrnl-hal-core`, `base-bootabi`, `base-abi` | Minimal audited (`SAFETY.md`) |
 | **0d** | `mtoskrnl-hal-fw-{acpi,dt}` | `mtoskrnl/hal/fw/*` | `mtoskrnl-hal-core`, `base-bootabi`, `base-rtl`, `base-abi` | Minimal audited (`SAFETY.md`) |
 | **0d** | `mtoskrnl-hal-plat-{pc,vm,rpi}` | `mtoskrnl/hal/plat/*` | `mtoskrnl-hal-core`, `base-bootabi`, `base-abi`, matching `fw/*` | Minimal audited (`SAFETY.md`) |
+| **0e** | `mtoskrnl-hal` | `mtoskrnl/hal` | `mtoskrnl-hal-core`, the target's `cpu/*` and `fw/*`, `mtoskrnl-hal-plat-vm`, `base-bootabi`, `base-rtl`, `base-abi` | Minimal audited (`SAFETY.md`) |
 | **1a** | `mtoskrnl-ke-vm` | `mtoskrnl/ke/vm` | `mtoskrnl-hal-core`, `base-bootabi`, `base-abi`, `base-rtl` | Minimal audited (`SAFETY.md`) |
 | **1b** | `mtoskrnl-ke-ts` | `mtoskrnl/ke/ts` | `mtoskrnl-ke-vm`, `mtoskrnl-hal-core`, `base-abi`, `base-rtl` | Minimal audited (`SAFETY.md`) |
 | **2a** | `mtoskrnl-mm` | `mtoskrnl/mm` | `mtoskrnl-ke-vm`, `mtoskrnl-ke-ts`, `mtoskrnl-hal-core`, `base-abi`, `base-rtl` | Minimal audited (`SAFETY.md`) |
 | **2b** | `mtoskrnl-msg` | `mtoskrnl/msg` | `base-proto`, `base-ring`, `mtoskrnl-ke-vm`, `mtoskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
 | **2c** | `mtoskrnl-ns` | `mtoskrnl/ns` | `mtoskrnl-msg`, `base-proto`, `mtoskrnl-ke-vm`, `mtoskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
-| **2d** | `mtoskrnl-ps` | `mtoskrnl/ps` | `mtoskrnl-ns`, `mtoskrnl-msg`, `mtoskrnl-mm`, `mtoskrnl-ke-vm`, `mtoskrnl-ke-ts`, `mtoskrnl-hal-core`, `base-proto`, `base-abi`, `base-rtl` | `#![forbid(unsafe_code)]` |
-| **3** | `mtoskrnl-drv` | `mtoskrnl/drv` | `base-kabi`, `mtoskrnl-mm`, `mtoskrnl-ke-vm`, `mtoskrnl-ke-ts`, `mtoskrnl-hal-core`, `mtoskrnl-msg`, `base-proto`, `base-rtl`, `base-abi` | Minimal audited (`SAFETY.md`) |
+| **2d** | `mtoskrnl-ps` | `mtoskrnl/ps` | `mtoskrnl-ns`, `mtoskrnl-msg`, `mtoskrnl-mm`, `mtoskrnl-ke-vm`, `mtoskrnl-ke-ts`, `mtoskrnl-hal`, `mtoskrnl-hal-core`, `base-proto`, `base-abi`, `base-rtl` | `#![forbid(unsafe_code)]` |
+| **3** | `mtoskrnl-drv` | `mtoskrnl/drv` | `base-kabi`, `mtoskrnl-mm`, `mtoskrnl-ke-vm`, `mtoskrnl-ke-ts`, `mtoskrnl-hal`, `mtoskrnl-hal-core`, `mtoskrnl-msg`, `base-proto`, `base-rtl`, `base-abi` | Minimal audited (`SAFETY.md`) |
 | **3** | `mtoskrnl-sv-srv` | `mtoskrnl/sv/srv` | `mtoskrnl-msg`, `base-proto`, `mtoskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
 | **3** | `mtoskrnl-sv-proc` | `mtoskrnl/sv/proc` | `mtoskrnl-ps`, `mtoskrnl-msg`, `base-proto`, `mtoskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |
 | **3** | `mtoskrnl-sv-env` | `mtoskrnl/sv/env` | `mtoskrnl-msg`, `base-proto`, `mtoskrnl-ke-ts`, `base-abi` | `#![forbid(unsafe_code)]` |

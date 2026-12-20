@@ -79,6 +79,11 @@ pub fn ioapic_route(gsi: u32, vector: u8, active_low: bool, level: bool) -> Resu
     Ok(())
 }
 
+/// The version register, read through the mapping ioapic_init was given.
+pub fn ioapic_version() -> Option<u32> {
+    IO.lock().as_ref().map(|io| io.read(1))
+}
+
 pub fn ioapic_mask(gsi: u32) {
     let g = IO.lock();
     if let Some(io) = g.as_ref() {

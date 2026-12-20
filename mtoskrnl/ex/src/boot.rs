@@ -1,10 +1,9 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! amd64 boot (mtoskrnl-design.md §8): Phase 0 brings up the memory and
+//! Boot (mtoskrnl-design.md §8): Phase 0 brings up the memory and
 //! executive cores; Phase 1 starts the built-in servers, loads the boot
 //! drivers from boot.bnd, mounts C:\ and spawns C:\MTOS\Programs\sm.exe.
 
-use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -17,9 +16,8 @@ use base_bootabi::{
     MTDB_FLAG_BOOT_CRITICAL,
 };
 use base_proto::{ClientId, OREAD, ORDWR};
-use mtoskrnl_hal_core::{EarlyConsole, HalCpuCore, Irql, PhysAddr, VirtAddr, set_cpu};
-use mtoskrnl_hal_cpu_amd64::{self as hal, CPU, SyscallFrame, TrapFrame};
-use mtoskrnl_hal_plat_vm::{Console, Uart16550};
+use mtoskrnl_hal as hal;
+use mtoskrnl_hal_core::{EarlyConsole, HalHandlers, Irq, Irql, Trap, TrapKind, VirtAddr, cpu, set_handlers};
 use mtoskrnl_ke_ts as ts;
 use mtoskrnl_ke_vm as vm;
 use mtoskrnl_msg::{self as msg, ChannelId, KERNEL};
@@ -38,60 +36,64 @@ impl Write for Out<'_> {
     }
 }
 
-static UART_PORT: AtomicU64 = AtomicU64::new(0);
-static CPU_REF: &dyn HalCpuCore = &CPU;
 static SYSCALLS: &dyn ts::SyscallHandler = &crate::syscall::Handler;
-
-fn uart() -> Uart16550 {
-    Uart16550::new(&CPU, UART_PORT.load(Ordering::Relaxed) as u16)
-}
 
 pub fn panic(p: &core::panic::PanicInfo) {
     // SAFETY: never lowered: the kernel stops here, and High keeps the
     // timer from running other threads meanwhile.
-    unsafe { CPU.raise_irql(Irql::High) };
-    let u = uart();
+    unsafe { cpu().raise_irql(Irql::High) };
+    let Some(c) = hal::console() else {
+        return;
+    };
     let _ = match p.location() {
-        Some(l) => writeln!(Out(&u), "panic: {} at {}:{}", p.message(), l.file(), l.line()),
-        None => writeln!(Out(&u), "panic: {}", p.message()),
+        Some(l) => writeln!(Out(c), "panic: {} at {}:{}", p.message(), l.file(), l.line()),
+        None => writeln!(Out(c), "panic: {}", p.message()),
     };
 }
 
-fn on_trap(f: &mut TrapFrame) {
-    let cr2 = hal::read_cr2();
-    // A fault in Ring 3 ends the process, not the kernel.
-    if f.cs & 3 != 0 && ps::current().is_some() {
-        ps::exit_process(-1);
-    }
-    if f.cs & 3 == 0 {
-        if f.vector == 14 {
-            vm::page_fault(VirtAddr(cr2 as usize));
+// What the HAL calls on traps, interrupts and system calls.
+struct Kernel;
+
+impl HalHandlers for Kernel {
+    fn trap(&self, t: &Trap) {
+        // A fault in user mode ends the process, not the kernel.
+        if t.from_user && ps::current().is_some() {
+            ps::exit_process(-1);
         }
-        // An overflow faults again pushing the #PF frame, so it arrives
-        // as a double fault with CR2 in the guard.
-        if f.vector == 8 && vm::in_stack_guard(VirtAddr(cr2 as usize)) {
-            panic!("kernel stack overflow at {cr2:#x}");
+        if !t.from_user {
+            if t.kind == TrapKind::PageFault {
+                vm::page_fault(VirtAddr(t.addr));
+            }
+            // An amd64 overflow faults again pushing the #PF frame, so it
+            // arrives as a double fault with the address in the guard.
+            if t.kind == TrapKind::DoubleFault && vm::in_stack_guard(VirtAddr(t.addr)) {
+                panic!("kernel stack overflow at {:#x}", t.addr);
+            }
+        }
+        if let Some(c) = hal::console() {
+            let _ = writeln!(Out(c), "trap {:?} code {:#x} info {:#x} pc {:#x} addr {:#x}", t.kind, t.code, t.info, t.pc, t.addr);
+        }
+        crate::halt()
+    }
+
+    fn irq(&self, irq: Irq, from_user: bool) {
+        match irq {
+            Irq::Timer => ts::clock(),
+            Irq::Dispatch => ts::dispatch(),
+            Irq::Device(s) if s < IRQ_SLOTS => mtoskrnl_drv::interrupt(s),
+            Irq::Device(_) => {}
+        }
+        if from_user {
+            ps::exit_if_killed();
         }
     }
-    let _ = writeln!(Out(&uart()), "trap {} err {:#x} rip {:#x} cr2 {:#x}", f.vector, f.error, f.rip, cr2);
-    crate::halt()
+
+    fn syscall(&self, nr: u32, a: [usize; 6]) -> usize {
+        ts::syscall(nr, a.map(|r| r as u64)) as usize
+    }
 }
 
-fn on_irq(v: u8, from_user: bool) {
-    match v {
-        hal::VEC_TIMER => ts::clock(),
-        hal::VEC_DISPATCH => ts::dispatch(),
-        v if v >= hal::VEC_DEVICE && v - hal::VEC_DEVICE < IRQ_SLOTS as u8 => mtoskrnl_drv::interrupt((v - hal::VEC_DEVICE) as usize),
-        _ => {}
-    }
-    if from_user {
-        ps::exit_if_killed();
-    }
-}
-
-fn on_syscall(f: &mut SyscallFrame) {
-    f.rax = ts::syscall(f.rax as u32, [f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9]) as u64;
-}
+static KERNEL_REF: &dyn HalHandlers = &Kernel;
 
 // Phase 1's built-in servers (mtoskrnl-design.md §8), mounted in the
 // kernel's namespace.
@@ -153,25 +155,18 @@ impl mtoskrnl_drv::EndpointPublisher for Publisher {
 
 static PUBLISHER: Publisher = Publisher;
 
-// Where each ISA IRQ arrives, from the MADT: gsi, then bit 32 active low,
-// bit 33 level, bit 34 known.
-static ISA: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
-
-// Driver IRQs through the IOAPIC, slot s on vector VEC_DEVICE + s.
+// Driver IRQs through the HAL's interrupt controller.
 struct Router;
 
 impl mtoskrnl_drv::IrqRouter for Router {
     fn route(&self, irq: u32, slot: usize) -> Result<(), MtStatus> {
-        let r = ISA.get(irq as usize).map_or(0, |a| a.load(Ordering::Relaxed));
-        if r & 1 << 34 == 0 || slot >= IRQ_SLOTS {
+        if slot >= IRQ_SLOTS {
             return Err(MTOS_ERR_UNSUPPORTED);
         }
-        hal::ioapic_route(r as u32, hal::VEC_DEVICE + slot as u8, r & 1 << 32 != 0, r & 1 << 33 != 0)
+        hal::route_irq(irq, slot)
     }
     fn unroute(&self, irq: u32) {
-        if let Some(a) = ISA.get(irq as usize) {
-            hal::ioapic_mask(a.load(Ordering::Relaxed) as u32);
-        }
+        hal::unroute_irq(irq)
     }
 }
 
@@ -204,13 +199,17 @@ fn kbd_feeder(_: usize) {
 }
 
 fn drv_log(name: &str, text: &str) {
-    let _ = writeln!(Out(&uart()), "{name}: {text}");
+    if let Some(c) = hal::console() {
+        let _ = writeln!(Out(c), "{name}: {text}");
+    }
 }
 
-// Every tick: COM1, which has no interrupt routed, for \dev\cons, and
-// the TCP/IP stack's timers.
+// Every tick: the console UART, which has no interrupt routed, for
+// \dev\cons, and the TCP/IP stack's timers.
 fn poller(_: usize) {
-    let u = uart();
+    let Some(u) = hal::console() else {
+        return;
+    };
     loop {
         let mut b = [0u8; 64];
         let mut n = 0;
@@ -289,42 +288,24 @@ fn phase1(mut ns: Namespace, info: &BootInfo, map: &[BootMemoryRegion]) -> Resul
 }
 
 pub fn run(info: &'static BootInfo) {
-    UART_PORT.store(info.early_uart_phys, Ordering::Relaxed);
-    set_cpu(&CPU_REF);
-    // SAFETY: info came from the bootloader.
-    let Some(con) = (unsafe { Console::from_boot(info, &CPU) }) else {
+    // SAFETY: first thing; info came from the bootloader.
+    let Some(con) = (unsafe { hal::early(info) }) else {
         return;
     };
-    let mut o = Out(con.get());
+    let mut o = Out(con);
     if info.abi_version != BOOT_ABI_VERSION || info.struct_size as usize != size_of::<BootInfo>() || info.hhdm_offset != HHDM_BASE {
         let _ = writeln!(o, "mtoskrnl: bad BootInfo");
         return;
     }
     let _ = writeln!(o, "mtoskrnl ok");
 
-    hal::set_trap_handler(on_trap);
-    // SAFETY: first thing on the boot CPU, interrupts off, boot stack live.
-    unsafe { hal::init() };
-    let _ = writeln!(o, "hal: gdt idt ok");
-
-    // SAFETY: the bootloader maps all firmware RAM, which holds the ACPI
-    // tables, in the HHDM.
-    let ioapic = match unsafe { mtoskrnl_hal_fw_acpi::find_madt_hhdm(info.acpi_rsdp_phys, info.hhdm_offset) } {
-        Ok(m) => {
-            for (i, a) in ISA.iter().enumerate() {
-                if let Some(r) = m.isa_irq_route(i as u8) {
-                    a.store(r.gsi as u64 | (r.active_low as u64) << 32 | (r.level as u64) << 33 | 1 << 34, Ordering::Relaxed);
-                }
-            }
-            let r = m.isa_irq_route(1).unwrap();
-            let _ = writeln!(o, "acpi: {} ioapic, isa irq1 -> gsi {}", m.nioapic, r.gsi);
-            (m.nioapic > 0).then_some(m.ioapics[0])
-        }
-        Err(e) => {
-            let _ = writeln!(o, "acpi: error {e}");
-            None
-        }
-    };
+    set_handlers(&KERNEL_REF);
+    // SAFETY: first thing on the boot CPU after early, interrupts off,
+    // boot stack live.
+    if let Err(e) = unsafe { hal::init(info, &mut o) } {
+        let _ = writeln!(o, "hal: error {e}");
+        return;
+    }
 
     // SAFETY: mem_map_ptr is an HHDM pointer to mem_map_len regions.
     let map = unsafe { core::slice::from_raw_parts(info.mem_map_ptr as *const BootMemoryRegion, info.mem_map_len as usize) };
@@ -332,49 +313,42 @@ pub fn run(info: &'static BootInfo) {
     let _ = writeln!(o, "mem: {} regions, {} MiB usable", map.len(), usable / 256);
 
     // Phase 0: memory core, then executive core.
-    // SAFETY: once, on the boot CPU; CR3 is the running root and only the
+    // SAFETY: once, on the boot CPU; the boot root is running and only the
     // trampoline lives in the lower half.
-    if let Err(e) = unsafe { vm::init(map, PhysAddr(hal::read_cr3() & !0xFFF)) } {
+    if let Err(e) = unsafe { vm::init(map, hal::boot_root()) } {
         let _ = writeln!(o, "vm: error {e}");
         return;
     }
-    // From here on the console lives as long as the kernel: \dev\cons
-    // writes to it.
-    let con: &'static Console = Box::leak(Box::new(con));
-    let mut o = Out(con.get());
     let _ = writeln!(o, "vm: {} MiB free", vm::free_pages() / 256);
-    if let Some(io) = ioapic {
-        // SAFETY: the MADT puts an IOAPIC there; the HAL keeps the mapping.
-        match unsafe { vm::map_mmio(PhysAddr(io.addr as u64), 0x20) } {
-            // SAFETY: va maps its registers, for good; interrupts are off.
-            Ok(va) => unsafe { hal::ioapic_init(va.0, io.gsi_base) },
-            Err(e) => {
-                let _ = writeln!(o, "vm: ioapic error {e}");
-            }
-        }
+    let mut mmio = |pa, len| {
+        // SAFETY: the HAL maps only the interrupt controller the firmware
+        // names, and keeps the mapping.
+        unsafe { vm::map_mmio(pa, len) }
+    };
+    // SAFETY: once, after the memory core, interrupts off.
+    if let Err(e) = unsafe { hal::init_interrupts(&mut mmio) } {
+        let _ = writeln!(o, "hal: interrupt controller error {e}");
     }
 
     if let Err(e) = ts::init() {
         let _ = writeln!(o, "ts: error {e}");
         return;
     }
-    hal::set_irq_handler(on_irq);
-    hal::set_syscall_handler(on_syscall);
     ts::set_syscall_handler(&SYSCALLS);
-    // SAFETY: once, after hal::init, interrupts still off.
-    let tsc = match unsafe { hal::init_timer() } {
+    // SAFETY: once, after the interrupt controller, interrupts still off.
+    let hz = match unsafe { hal::init_timer() } {
         Ok(hz) => hz,
         Err(e) => {
             let _ = writeln!(o, "hal: timer error {e}");
             return;
         }
     };
-    // SAFETY: the IDT, IRQ handler, LAPIC and scheduler are all up.
+    // SAFETY: the trap handlers, interrupt controller and scheduler are up.
     unsafe { hal::enable_interrupts() };
-    let _ = writeln!(o, "ts: timer {} Hz, tsc {} MHz", hal::HZ, tsc / 1_000_000);
+    let _ = writeln!(o, "ts: timer {} Hz, clock {} MHz", hal::HZ, hz / 1_000_000);
 
     // Phase 1.
-    mtoskrnl_sv_dev::set_console(con.get());
+    mtoskrnl_sv_dev::set_console(con);
     ps::set_process_hook(&HOOKS);
     if let Err(e) = mtoskrnl_drv::init(&PUBLISHER, &ROUTER, drv_log) {
         let _ = writeln!(o, "drv: error {e}");
@@ -390,7 +364,7 @@ pub fn run(info: &'static BootInfo) {
     if ts::spawn(poller, 0).is_err() {
         let _ = writeln!(o, "sv: no poller");
     }
-    check::run(&mut o, &boot, info, ioapic.map(|io| io.addr));
+    check::run(&mut o, &boot, info);
     let _ = match phase1(boot, info, map) {
         Ok(code) => writeln!(o, "boot: {SM} exited {code}"),
         Err(e) => writeln!(o, "boot: {e}"),

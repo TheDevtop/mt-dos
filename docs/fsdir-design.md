@@ -2,7 +2,7 @@
 
 | Field | Value |
 | :--- | :--- |
-| **System Name** | MtOS (*OS for Modern Times*) |
+| **System Name** | MtOS (*Modern Technology Operating System*) |
 | **Primary Volume** | `C:\` (shared GPT FAT32 ESP/system partition in M1/M2) |
 | **Document Version** | 1.0 |
 | **Primary Audience** | Human maintainers and AI coding agents implementing MtOS |

@@ -1,0 +1,19 @@
+[package]
+name = "mtoskrnl-hal"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+base-abi = { path = "../../base/abi" }
+base-bootabi = { path = "../../base/bootabi" }
+base-rtl = { path = "../../base/rtl" }
+mtoskrnl-hal-core = { path = "core" }
+mtoskrnl-hal-plat-vm = { path = "plat/vm" }
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+mtoskrnl-hal-cpu-amd64 = { path = "cpu/amd64" }
+mtoskrnl-hal-fw-acpi = { path = "fw/acpi" }
+
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+mtoskrnl-hal-cpu-aarch64 = { path = "cpu/aarch64" }
+mtoskrnl-hal-fw-dt = { path = "fw/dt" }

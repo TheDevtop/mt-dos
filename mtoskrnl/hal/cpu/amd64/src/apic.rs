@@ -18,6 +18,7 @@ pub const VEC_SPURIOUS: u8 = 0xFF;
 /// Device interrupts take the 16 vectors from here: class 3, held off at
 /// Irql::Device (CR8 13), not at Dispatch.
 pub const VEC_DEVICE: u8 = 0x30;
+pub const DEVICE_SLOTS: u8 = 16;
 
 pub const HZ: u64 = 100;
 

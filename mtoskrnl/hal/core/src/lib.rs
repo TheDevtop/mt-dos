@@ -204,7 +204,63 @@ pub trait HalCpuCore: Sync {
     fn copy_to_user(&self, user_va: VirtAddr, src: &[u8]) -> Result<(), MtStatus>;
 }
 
+/// What trapped, as far as the kernel above the HAL cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrapKind {
+    PageFault,
+    /// amd64 only: a fault while delivering a fault, such as a kernel
+    /// stack overflow pushing its #PF frame into the guard.
+    DoubleFault,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Trap {
+    pub kind: TrapKind,
+    /// amd64: the vector; aarch64: ESR_EL1.EC.
+    pub code: u64,
+    /// amd64: the error code; aarch64: ESR_EL1.
+    pub info: u64,
+    pub pc: usize,
+    /// The faulting address (CR2, FAR_EL1), or 0.
+    pub addr: usize,
+    pub from_user: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Irq {
+    Timer,
+    Dispatch,
+    /// The driver interrupt slot.
+    Device(usize),
+}
+
+/// The kernel's entry points, registered once by mtoskrnl-ex. trap and
+/// irq run with interrupts disabled and may switch threads; syscall runs
+/// with them enabled.
+pub trait HalHandlers: Sync {
+    /// Every exception the HAL does not fix up itself; returning resumes
+    /// the trapped code.
+    fn trap(&self, t: &Trap);
+    fn irq(&self, irq: Irq, from_user: bool);
+    /// Call nr with its six argument registers; returns the status register.
+    fn syscall(&self, nr: u32, a: [usize; 6]) -> usize;
+}
+
 static CPU: AtomicPtr<&'static dyn HalCpuCore> = AtomicPtr::new(ptr::null_mut());
+static HANDLERS: AtomicPtr<&'static dyn HalHandlers> = AtomicPtr::new(ptr::null_mut());
+
+/// Registers the kernel's entry points for the architecture's trap code.
+pub fn set_handlers(h: &'static &'static dyn HalHandlers) {
+    HANDLERS.store(ptr::from_ref(h).cast_mut(), Ordering::Release);
+}
+
+pub fn handlers() -> Option<&'static dyn HalHandlers> {
+    let p = HANDLERS.load(Ordering::Acquire);
+    // SAFETY: HANDLERS only ever holds a pointer made from a &'static by
+    // set_handlers.
+    (!p.is_null()).then(|| unsafe { *p })
+}
 
 /// Registers the CPU for cpu(); mtoskrnl-ex calls it first thing.
 pub fn set_cpu(c: &'static &'static dyn HalCpuCore) {

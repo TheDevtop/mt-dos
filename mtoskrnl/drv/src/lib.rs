@@ -44,11 +44,6 @@ use image::{Image, PAGE};
 pub use irq::{IrqRouter, SLOTS as IRQ_SLOTS, interrupt};
 pub use kdrv::endpoint as kdrv_endpoint;
 
-#[cfg(target_arch = "x86_64")]
-const MACHINE: u16 = elf64::EM_X86_64;
-#[cfg(target_arch = "aarch64")]
-const MACHINE: u16 = elf64::EM_AARCH64;
-
 /// A driver speaks as ClientId(DRIVER | id), apart from every process.
 pub const DRIVER: u64 = 1 << 63;
 
@@ -255,7 +250,7 @@ fn check(elf: &elf64::Elf64) -> Result<(), MtStatus> {
 /// MtLoadDriver: maps bytes, an MT_KIND_SYS image, calls its entry with
 /// cfg, lets it use the I/O ports in ports, and returns its id.
 pub fn load(bytes: &[u8], cfg: &[u8], ports: &[u16]) -> Result<u32, MtStatus> {
-    let elf = elf64::parse(bytes, MACHINE, MT_KIND_SYS)?;
+    let elf = elf64::parse(bytes, mtoskrnl_hal::ELF_MACHINE, MT_KIND_SYS)?;
     let Note::Sys { kdrv_abi_version, entry_offset, name, .. } = elf.note else {
         return Err(MTOS_ERR_BAD_FORMAT);
     };

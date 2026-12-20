@@ -19,22 +19,23 @@ mod syscall;
 mod trap;
 #[cfg(target_arch = "x86_64")]
 mod user;
+#[cfg(target_arch = "x86_64")]
+mod usertest;
 
 #[cfg(target_arch = "x86_64")]
-pub use apic::{HZ, VEC_DEVICE, VEC_DISPATCH, VEC_TIMER};
+pub use apic::{DEVICE_SLOTS, HZ, VEC_DEVICE};
 #[cfg(target_arch = "x86_64")]
 pub use cpu::{Amd64, CPU, read_cr3, set_fs_base, write_cr3};
 #[cfg(target_arch = "x86_64")]
-pub use ioapic::{ioapic_init, ioapic_mask, ioapic_route};
-#[cfg(target_arch = "x86_64")]
-pub use syscall::{SyscallFrame, set_kernel_stack, set_syscall_handler};
-#[cfg(target_arch = "x86_64")]
-pub use trap::{TrapFrame, read_cr2, set_irq_handler, set_trap_handler};
+pub use ioapic::{ioapic_init, ioapic_mask, ioapic_route, ioapic_version};
 #[cfg(target_arch = "x86_64")]
 pub use user::{copy_from_user, copy_to_user};
+#[cfg(target_arch = "x86_64")]
+pub use usertest::{USER_UNDEF, user_test};
 
 /// Loads the GDT, TSS and IDT, enables SMEP/SMAP where the CPU has them, and
-/// arms SYSCALL. Call once on the boot CPU, interrupts disabled.
+/// arms SYSCALL; traps go to mtoskrnl_hal_core::handlers(). Call once on
+/// the boot CPU, interrupts disabled.
 ///
 /// # Safety
 /// The caller must be running in Ring 0 on the boot stack with no other

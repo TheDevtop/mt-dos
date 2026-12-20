@@ -1,9 +1,10 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use core::arch::{asm, global_asm};
-use core::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::apic::{self, VEC_SPURIOUS};
+use mtoskrnl_hal_core::{Irq, Trap, TrapKind, handlers};
+
+use crate::apic::{self, DEVICE_SLOTS, VEC_DEVICE, VEC_DISPATCH, VEC_SPURIOUS, VEC_TIMER};
 use crate::user;
 
 pub const KCODE: u16 = 0x08;
@@ -83,21 +84,6 @@ pub(crate) static mut TSS: Tss = Tss { _r0: 0, rsp: [0; 3], _r1: 0, ist: [0; 7],
 static mut IDT: [Gate; 256] = [Gate { off_lo: 0, sel: 0, ist: 0, attr: 0, off_mid: 0, off_hi: 0, _zero: 0 }; 256];
 static mut DF_STACK_MEM: Stack = Stack([0; DF_STACK]);
 
-static HANDLER: AtomicUsize = AtomicUsize::new(0);
-static IRQ_HANDLER: AtomicUsize = AtomicUsize::new(0);
-
-/// Routes every exception the HAL does not fix up itself.
-pub fn set_trap_handler(f: fn(&mut TrapFrame)) {
-    HANDLER.store(f as usize, Ordering::Release);
-}
-
-/// Routes interrupt vectors 32-254, called after the EOI with interrupts
-/// disabled, with whether Ring 3 was interrupted. The handler may switch
-/// threads.
-pub fn set_irq_handler(f: fn(u8, bool)) {
-    IRQ_HANDLER.store(f as usize, Ordering::Release);
-}
-
 pub fn read_cr2() -> u64 {
     let v: u64;
     // SAFETY: reading CR2 has no side effects.
@@ -107,29 +93,35 @@ pub fn read_cr2() -> u64 {
 
 #[unsafe(no_mangle)]
 extern "C" fn mtos_trap_dispatch(f: &mut TrapFrame) {
+    let from_user = f.cs & 3 != 0;
     if f.vector >= 32 {
         if f.vector == VEC_SPURIOUS as u64 {
             return;
         }
+        // The handler may switch threads, so the EOI cannot wait for it.
         apic::eoi();
-        let h = IRQ_HANDLER.load(Ordering::Acquire);
-        if h != 0 {
-            // SAFETY: IRQ_HANDLER only ever holds a fn(u8, bool) stored by
-            // set_irq_handler.
-            let h: fn(u8, bool) = unsafe { core::mem::transmute(h) };
-            h(f.vector as u8, f.cs & 3 != 0);
+        let irq = match f.vector as u8 {
+            VEC_TIMER => Irq::Timer,
+            VEC_DISPATCH => Irq::Dispatch,
+            v if v >= VEC_DEVICE && v - VEC_DEVICE < DEVICE_SLOTS => Irq::Device((v - VEC_DEVICE) as usize),
+            _ => return,
+        };
+        if let Some(h) = handlers() {
+            h.irq(irq, from_user);
         }
         return;
     }
     if f.vector == 14 && user::fixup(f) {
         return;
     }
-    let h = HANDLER.load(Ordering::Acquire);
-    if h != 0 {
-        // SAFETY: HANDLER only ever holds a fn(&mut TrapFrame) stored by
-        // set_trap_handler.
-        let h: fn(&mut TrapFrame) = unsafe { core::mem::transmute(h) };
-        h(f);
+    let kind = match f.vector {
+        14 => TrapKind::PageFault,
+        8 => TrapKind::DoubleFault,
+        _ => TrapKind::Other,
+    };
+    let t = Trap { kind, code: f.vector, info: f.error, pc: f.rip as usize, addr: read_cr2() as usize, from_user };
+    if let Some(h) = handlers() {
+        h.trap(&t);
         return;
     }
     loop {
