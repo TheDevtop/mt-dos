@@ -138,7 +138,7 @@ mtdll/                         # Sole runtime library -> mtos.dll
 | **Container** | ELF64 `ET_DYN`, LE | ELF64 `ET_DYN`, LE | ELF64 `ET_DYN`, LE |
 | **`e_machine`** | `62` (`amd64`) / `183` (`aarch64`) | Same | Same |
 | **`DT_NEEDED`** | **FORBIDDEN (zero entries)** | Allowed (e.g., `mtos.dll`) | Allowed (e.g., `mtos.dll`) |
-| **`DT_SONAME`** | Exact `mtos.dll` (**no `lib*.so`**) | Exact MtOS name (e.g., `foo.dll`) | None |
+| **`DT_SONAME`** | Exact `mtos.dll` (**no `lib*.so`**) | Exact file name (e.g., `foo.dll`) | None |
 | **`PT_INTERP`** | Unused | Unused | Unused |
 | **`PT_NOTE` (`"MTOS\0"`, `namesz=5`)** | `MT_KIND_DLL` (`0x4D54_0002`), `abi_version = 1` | `MT_KIND_DLL` (`0x4D54_0002`), `abi_version = 1` | `MT_KIND_EXE` (`0x4D54_0001`), `abi_version = 1` |
 | **Relocations** | `DT_RELA`, `RELATIVE` only | `DT_RELA`: `RELATIVE`, `GLOB_DAT`, `JUMP_SLOT`, `64`, static TLS (startup deps only) | Same as startup `*.dll` |
@@ -242,7 +242,7 @@ mtdll/                         # Sole runtime library -> mtos.dll
 | Constant | Value | Meaning |
 | :--- | :--- | :--- |
 | `MTOS_OK` | `0` | Operation succeeded |
-| `MTOS_ERR_INVALID_ARG` | `1` | Invalid parameter, null pointer, `/` in path, reserved MtOS name, or invalid flag |
+| `MTOS_ERR_INVALID_ARG` | `1` | Invalid parameter, null pointer, `/` in path, reserved device name, or invalid flag |
 | `MTOS_ERR_NOT_FOUND` | `2` | Path, mount, module, or symbol not found |
 | `MTOS_ERR_NOT_DIR` | `3` | Expected directory (e.g., trailing `\` on non-directory) |
 | `MTOS_ERR_IS_DIR` | `4` | Expected file, got directory |

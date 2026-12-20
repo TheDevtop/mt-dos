@@ -727,7 +727,7 @@ fn names(d: &[u8]) -> Result<Vec<String>, MtStatus> {
 }
 
 // C:\README.TXT reads back and the root lists; a long-named file is
-// made, written, found again in another case, read and removed; a MtOS
+// made, written, found again in another case, read and removed; a reserved
 // device name is refused.
 fn fat_use(n: &mut Namespace) -> Result<bool, MtStatus> {
     let (s, _) = n.walk("\\srv\\fat0")?;

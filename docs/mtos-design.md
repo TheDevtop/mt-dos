@@ -25,7 +25,7 @@
 
 MtOS (*OS for Modern Times*) blends three distinct ideas into a minimal, single-user, safe-Rust-first 64-bit operating system:
 
-1. **Plan 9-Style Uniform Namespace with Classic MtOS Ergonomics:**
+1. **Plan 9-Style Uniform Namespace with Classic Windows Ergonomics:**
    Every OS resource—processes, environment variables, pipes, devices, networking, and published IPC services—lives as files under the virtual system root `\`. Classic disk volumes remain clean drive-letter roots (`A:`–`Z:`) stored as sibling namespace keys rather than nested symlinks or Unix-style root mounts. Backslash (`\`) is the sole canonical separator.
 2. **Safe-Rust-First & Minimal Trusted Computing Base:**
    All core logic defaults to `#![no_std]` and `#![forbid(unsafe_code)]`. Where hardware interaction, atomic rings, loaders, or C ABIs demand `unsafe`, it is isolated behind typed contracts, minimal audited modules, and three-tier safety documentation. Core crates maintain zero external `crates.io` dependencies (with one strictly isolated, audited exception for Milestone 1–4 networking: `smoltcp`, Option Y).
@@ -360,7 +360,7 @@ All binaries are **little-endian ELF64 `ET_DYN`** (`EI_CLASS = ELFCLASS64 (2)`, 
 | **Loader** | `boot/efi` | `mtoskrnl-mm` + `mtdll-ldr` | `mtdll-ldr` (`Ldr*`) | `mtoskrnl-drv` |
 | **Entry** | `e_entry` (rel to link base `0`) | `e_entry` (called by `LdrInitializeThunk`) | Optional `DT_INIT_ARRAY`/`DT_FINI_ARRAY` | `entry_offset` inside `PT_NOTE` (`mt_driver_entry`) |
 | **`DT_NEEDED`** | **FORBIDDEN** (zero) | Allowed (e.g., `mtos.dll`) | Allowed (`mtos.dll` has **none**) | **FORBIDDEN** (zero) |
-| **`DT_SONAME`** | None | None | Exact MtOS name (`mtos.dll`, **no `lib*.so`**) | None |
+| **`DT_SONAME`** | None | None | Exact file name (`mtos.dll`, **no `lib*.so`**) | None |
 | **Relocations** | `DT_RELA`, **`RELATIVE` only** | `DT_RELA`: `RELATIVE`, `GLOB_DAT`, `JUMP_SLOT`, `64`, static TLS | Same as `*.exe` (no `PT_TLS` in `LdrLoad` DLLs in M1, **27A**) | `DT_RELA`, **`RELATIVE` only** |
 | **`PT_TLS`** | **FORBIDDEN** | Allowed | Allowed in startup deps; **FORBIDDEN** in `LdrLoad` (M1) | **FORBIDDEN** |
 | **`DT_INIT_ARRAY`** | **FORBIDDEN** | Allowed | Allowed | **FORBIDDEN** |
@@ -502,7 +502,7 @@ pub trait Server {
 
 ## 9. Namespace Model (Conceptual Overview)
 
-MtOS exposes a unified virtual hierarchy rooted at `\` alongside classic MtOS drive-letter roots (`A:`–`Z:`):
+MtOS exposes a unified virtual hierarchy rooted at `\` alongside classic Windows drive-letter roots (`A:`–`Z:`):
 
 * **Separator:** Canonical backslash (`\`). Forward slash `/` is rejected (`MTOS_ERR_INVALID_ARG`); POSIX `/` roots and NT UNC paths (`\\server\share`) are forbidden.
 * **Hybrid Case Rule (2A):** ASCII case-insensitive for `\` mount prefixes and `A:`–`Z:` drive roots; backing servers control case sensitivity below the mount point. `ProcessIoState::cwd` preserves original case (**19A**).

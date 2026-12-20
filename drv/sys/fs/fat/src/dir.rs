@@ -1,6 +1,6 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Directory entries: 8.3 names, VFAT long names, MtOS name rules and FAT
+//! Directory entries: 8.3 names, VFAT long names, FAT name rules and FAT
 //! timestamps.
 
 use alloc::string::String;
@@ -219,8 +219,8 @@ pub fn short_entry(sfn: &[u8; 11], attr: u8, first: u32, time: u16, date: u16) -
     e
 }
 
-/// A name a new file may have: no reserved MtOS device name, no character
-/// MtOS forbids, no trailing dot or space.
+/// A name a new file may have: no reserved device name, no character
+/// FAT forbids, no trailing dot or space.
 pub fn check_name(name: &str) -> Result<(), MtStatus> {
     let bad = name.is_empty()
         || name == "."
