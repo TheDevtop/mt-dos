@@ -144,7 +144,7 @@ Do **not** confuse MtOS concepts with classic Windows NT 5.0 (2000), Unix/POSIX,
 | **`MtFid` (`fid`)** | Per-process `u32` handle referencing `(ChannelId, server_fid, Qid, offset, mode)` in `ProcessIoState`. | Not a typed NT kernel object pointer (`FILE_OBJECT`, `KEY_BODY`, `EVENT`). |
 | **`base-proto` Server** | Any Ring 0 crate, `sys-*.sys`, or Ring 3 `udrv-*.exe` implementing `Server` (or speaking `base-proto` over a posted pipe). | Not an NT WDM driver using IRPs and `IO_STACK_LOCATION`. |
 | **`sys-*.sys`** | Dynamically loadable **Ring 0** ELF64 driver (`ET_DYN`, `MT_KIND_SYS`, `HostApi`/`DriverVtable`). | Not a PE32+ file importing `ntoskrnl.exe` symbols. |
-| **`udrv-*.exe`** | Dynamically loadable **Ring 3** ELF64 driver server (e.g., `udrv-xhci.exe`). No `.udrv` extension is used. | Not a privileged kernel module. |
+| **`udrv-*.exe`** | Dynamically loadable **Ring 3** ELF64 driver server (e.g., `udrv-kbd.exe`). No `.udrv` extension is used. | Not a privileged kernel module. |
 | **`\`** (System root) | Root of OS virtual namespaces (`\proc\`, `\env\`, `\srv\`, `\vol\`, `\pipe\`, `\net\`, `\dev\`, `\lib\`). | Not a POSIX root containing user files (`C:\` holds disk files). |
 | **`A:`–`Z:`** | Drive-letter roots stored as sibling `RootPrefix::Drive(u8)` keys in `MountTable`. | Not symlinks under `\??\`. |
 | **`base-ring`** | Shared-memory lock-free SPSC/MPSC ring buffer for zero-copy bulk I/O data planes. | Not an IRP or MDL chain. |
@@ -218,19 +218,20 @@ drv/                            # EXCLUDED out-of-tree workspace
     st/nvme/  (sys-nvme)
     st/ahci/  (sys-ahci)
     st/vblk/  (sys-virtio-blk)  # M1: VirtIO-PCI (amd64) & VirtIO-MMIO (aarch64) (31A)
+    st/usbstor/(sys-usbstor)    # M2: USB mass storage BOT -> \srv\blk0 (Pi boot SSD)
     hid/ps2kbd/(sys-ps2kbd)     # M1 (amd64 only, boot=false): i8042 Set 1 -> \srv\kbd0 (22B)
     net/e1000/(sys-e1000e)      # Optional Ring 0 NIC
     net/vnet/ (sys-virtio-net)  # Optional Ring 0 NIC
     net/genet/(sys-bcmgenet)    # Optional Ring 0 RPi 4 NIC
     bus/pci/  (sys-pci)
     bus/dt/   (sys-dt)
+    bus/xhci/ (sys-xhci)        # M2: xHCI -> \srv\usb0 (Pi VL805)
   usr/                          # Ring 3 ELF64 udrv-*.exe driver servers (M2+)
     fs/{exfat,iso}/
     st/sd/
     net/{e1000,vnet,genet,usb}/
     av/{gpu,aud}/
-    hid/{kbd,mou}/
-    bus/xhci/
+    hid/{kbd,mou}/              # M2: HID class drivers over \srv\usb0
 
 usr/                            # User-space system executables -> *.exe
   sm/         (sm.exe)          # M1 -> C:\MTOS\Programs\sm.exe
@@ -733,11 +734,18 @@ srv = "kbd0"
 boot = false
 
 [driver.usb_xhci]
-path = "\\drv\\udrv-xhci.exe"
-ring = "user"
+path = "\\drv\\sys-xhci.sys"
+ring = "kernel"
+arch = "aarch64"
 match = { pci_class = "0C:03:30" }
-resources = ["pci_bar0", "irq", "dma_window"]
 srv = "usb0"
+boot = true
+
+[driver.usb_kbd]
+path = "\\drv\\udrv-kbd.exe"
+ring = "user"
+arch = "aarch64"
+srv = "kbd0"
 boot = false
 ```
 

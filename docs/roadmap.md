@@ -5,7 +5,7 @@
 | **Document Version** | 1.1 (Aligned to Specs v2.1 / v1.1 & Decisions `1A`–`33A` / `22B`) |
 | **Primary Bring-Up Target** | `amd64` QEMU/OVMF + shared GPT FAT32 disk image (**11A**, **23B**) |
 | **CI Compile-Check Target** | `aarch64` QEMU `virt` on every change (**11A**) |
-| **Milestone 2 Hardware Target** | Raspberry Pi 4 / 400 (`aarch64`, BCM2711 UEFI) |
+| **Milestone 2 Hardware Target** | Raspberry Pi 400 (`aarch64`, BCM2711 UEFI firmware on microSD, MTOS on a USB 3 SSD) |
 
 **Companion Documents:**
 * `mtos-design.md` — Philosophy, hard constraints, DAG, ELF64, `base-proto`, `mtos.h` v1, and `sm.exe`/`cmd.exe`
@@ -98,24 +98,27 @@ Complete slices strictly in order (**Slice 0 → Slice 6**):
 
 ## Milestone 2 — Working on Raspberry Pi 4 / 400 (`aarch64`)
 
-Bring MtOS from `aarch64` compile-check up to running interactively on real Raspberry Pi 4 and Pi 400 hardware:
+Bring MtOS from `aarch64` compile-check up to running interactively on real Raspberry Pi 4 and Pi 400 hardware. The DoD runs on a Pi 400: the Pi UEFI firmware (Device Tree mode) lives alone on the microSD card and boots `\EFI\BOOT\BOOTAA64.EFI` from the shared GPT FAT32 image (**23B**) on a USB 3 SSD, so the path to `C:\` (PCIe → VL805 xHCI → USB mass storage) is Ring 0 `boot.bnd` drivers:
 
 - [ ] Complete `mtoskrnl-hal-cpu-aarch64` for live EL1 execution (MMU/page tables, exceptions, timers, `TPIDR_EL0`, cache clean/invalidate for non-coherent DMA **21A**, `svc #0` syscall trap stubs in `mtdll-sys`, PAN + fault-fixup)
-- [ ] Complete `mtoskrnl-hal-fw-dt` (consuming `base_rtl::fdt` **31A**) and `mtoskrnl-hal-plat-rpi` (BCM2711 GIC/interrupt controller, timers, clocks, mailboxes, `dma_constraints`, power/reboot)
-- [ ] Finalize `bootaa64.efi` (`boot/efi`, `boot/vid`) for Pi 4 / 400 UEFI firmware: EL2→EL1h drop (`HCR_EL2.E2H`, `CNTVOFF_EL2`, `MDCR_EL2`, `CPTR_EL2`, `VBAR_EL1`, `TGran4`/`PARange`), `base_rtl::fdt` UART discovery (`Pl011` / `MiniUart`), separate MMIO/FB map, `boot.bnd` on shared GPT FAT32 microSD image (**23B**)
+- [ ] Complete `mtoskrnl-hal-fw-dt` (consuming `base_rtl::fdt` **31A**) and `mtoskrnl-hal-plat-rpi` (BCM2711 GIC/interrupt controller, timers, clocks, mailboxes incl. the VL805 xHCI reset notify, BCM2711 PCIe root complex behind the HAL PCI config access, `dma_constraints` for the PCIe inbound window below 3 GiB, power/reboot)
+- [ ] Finalize `bootaa64.efi` (`boot/efi`, `boot/vid`) for Pi 4 / 400 UEFI firmware: EL2→EL1h drop (`HCR_EL2.E2H`, `CNTVOFF_EL2`, `MDCR_EL2`, `CPTR_EL2`, `VBAR_EL1`, `TGran4`/`PARange`), `base_rtl::fdt` UART discovery (`Pl011` / `MiniUart`), separate MMIO/FB map, loaded by the Pi UEFI firmware on microSD from the shared GPT FAT32 image (**23B**) on the USB 3 SSD
 - [ ] Working early console via Pi UART and GOP framebuffer output (`\dev\cons`)
 - [ ] `sys-dt.sys` Device Tree bus driver (`drv/sys/bus/dt`)
-- [ ] SD/eMMC boot storage driver + `sys-fat.sys` (`aarch64`) mounting `C:\` from the shared GPT FAT32 microSD card (**23B**)
+- [ ] `sys-xhci.sys` (`drv/sys/bus/xhci`, Ring 0, `boot = true`): VL805 xHCI on PCIe, USB 2/3 enumeration, control/bulk/interrupt transfers, publishes `\srv\usb0`
+- [ ] `sys-usbstor.sys` (`drv/sys/st/usbstor`, Ring 0, `boot = true`): USB mass storage Bulk-Only Transport (no UAS) + SCSI `READ`/`WRITE(10/16)` over `\srv\usb0`, publishes `\srv\blk0` like `sys-virtio-blk.sys`
+- [ ] `sys-fat.sys` (`aarch64`) mounting `C:\` from the shared GPT FAT32 image (**23B**) on the USB 3 SSD
+- [ ] `udrv-sd.exe` (`drv/usr/st/sd`, Ring 3): BCM2711 EMMC2 SD driver; `sm.exe` mounts the microSD FAT32 partition as `D:\` via `\cfg\mounts`
 - [ ] Build `mtos.dll`, `C:\MTOS\Programs\sm.exe`, and `C:\MTOS\Programs\cmd.exe` for `aarch64-unknown-mtos`
 - [ ] `sdk/udrv` core helpers for Ring 3 `udrv-*.exe` drivers: Plan 9 pipe-post publishing via `MtPipe` + `MtPostSrv` (**15A**), `MTOS_NS_CLEAN` sandboxes, and `MTOS_CAP_HW_ACCESS` direct-DMA mode (**16A**, **32A** — documented non-DMA-isolated without IOMMU)
-- [ ] USB & HID input so the Pi 400 built-in keyboard (and Pi 4 USB keyboard/mouse) works in `cmd.exe` (`udrv-xhci.exe`, `udrv-kbd.exe`, `udrv-mou.exe`)
+- [ ] USB & HID input so the Pi 400 built-in keyboard (and Pi 4 USB keyboard/mouse) works in `cmd.exe` (Ring 3 `udrv-kbd.exe`, `udrv-mou.exe` HID class drivers as clients of `\srv\usb0`)
 - [ ] Ethernet driver (`sys-bcmgenet.sys` or `udrv-genet.exe`) wired to `mtoskrnl-sv-net` via `NetDeviceHook` + live `smoltcp` IPv4 TCP/UDP (**24A**)
 
 ### Milestone 2 Acceptance Criteria (DoD)
-- [ ] Real Raspberry Pi 4 / 400 boots `bootaa64.efi` → `mtoskrnl.exe` from microSD
-- [ ] `sys-fat.sys` mounts `C:\` from the SD card and `dir \vol\` lists `C`
+- [ ] Real Raspberry Pi 400 with the Pi UEFI firmware on microSD boots `bootaa64.efi` → `mtoskrnl.exe` from a USB 3 SSD
+- [ ] `sys-xhci.sys` + `sys-usbstor.sys` + `sys-fat.sys` from `boot.bnd` mount `C:\` from the SSD, `udrv-sd.exe` mounts `D:\` from the microSD, and `dir \vol\` lists `C` and `D`
 - [ ] `sm.exe` parses `\cfg\drivers.toml`, spawns Ring 3 drivers via `MtPostSrv` (**15A**), and launches `cmd.exe` on screen (framebuffer + UART)
-- [ ] Typing commands on the Pi 400 keyboard (or USB keyboard on Pi 4) executes `dir`, `type`, `cd`, and `a.exe | b.exe`
+- [ ] Typing commands on the Pi 400 built-in keyboard executes `dir`, `type`, `cd`, and `a.exe | b.exe`
 - [ ] `xtask check-deps`, `check-safety`, and `check-elf` pass for `aarch64` builds
 
 ---
