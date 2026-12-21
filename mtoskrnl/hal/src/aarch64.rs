@@ -130,6 +130,11 @@ impl HalPlatform for Virt {
         Ok(())
     }
 
+    // virt's ranges put PCI memory at the same CPU addresses.
+    fn pci_mem_phys(&self, a: u64) -> Option<u64> {
+        Some(a)
+    }
+
     fn power_off(&self) -> ! {
         if let Some(p) = psci() {
             p.system_off();
@@ -224,6 +229,9 @@ pub unsafe fn init_platform(
                 let up = r.link_up();
                 let vl805 = if up { r.notify_vl805() } else { Ok(false) };
                 let _ = writeln!(o, "rpi: pcie link {}, vl805 {vl805:?}", if up { "up" } else { "down" });
+                if up {
+                    let _ = writeln!(o, "rpi: pcie bar0 {:x?}", r.assign_bar0());
+                }
                 (*(&raw mut RPI)).insert(r)
             }
             None => {

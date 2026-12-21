@@ -54,6 +54,7 @@ impl Host {
             yield_thread: h_yield_thread,
             log: h_log,
             wake: h_wake,
+            pci_bar: h_pci_bar,
         })
     }
 
@@ -273,6 +274,35 @@ extern "C" fn h_pci_write_cfg(_: *mut c_void, addr: PciAddr, offset: u16, width:
     };
     // SAFETY: Ring 0 drivers are trusted with the devices they drive.
     status(unsafe { p.pci_write_cfg(addr.bus, addr.dev, addr.func, o, width, val) })
+}
+
+// Memory BAR n as the CPU sees it; MTOS_ERR_NOT_FOUND if unassigned or
+// outside what the platform forwards.
+fn pci_bar(addr: &PciAddr, n: u8) -> Result<u64, MtStatus> {
+    if n > 5 {
+        return Err(MTOS_ERR_INVALID_ARG);
+    }
+    let p = pci()?;
+    let o = cfg_offset(addr, 0x10 + 4 * n as u16)?;
+    let lo = p.pci_read_cfg(addr.bus, addr.dev, addr.func, o, 4)?;
+    if lo & 1 != 0 {
+        return Err(MTOS_ERR_UNSUPPORTED);
+    }
+    let mut a = (lo & !0xF) as u64;
+    if (lo >> 1) & 3 == 2 {
+        if n == 5 {
+            return Err(MTOS_ERR_INVALID_ARG);
+        }
+        a |= (p.pci_read_cfg(addr.bus, addr.dev, addr.func, o + 4, 4)? as u64) << 32;
+    }
+    if a == 0 {
+        return Err(MTOS_ERR_NOT_FOUND);
+    }
+    p.pci_mem_phys(a).ok_or(MTOS_ERR_NOT_FOUND)
+}
+
+extern "C" fn h_pci_bar(_: *mut c_void, addr: PciAddr, bar: u8, out_phys: *mut u64) -> u32 {
+    status(pci_bar(&addr, bar).and_then(|a| put(out_phys, a)))
 }
 
 extern "C" fn h_register_irq(ctx: *mut c_void, irq: u32, isr: IsrFn, dpc: DpcFn, drv_ctx: *mut c_void) -> u32 {

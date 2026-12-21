@@ -90,6 +90,9 @@ pub struct HostApi {
     /// From Passive or Dispatch (a DPC): has the kernel call on_wake soon
     /// on a thread of its own, at Passive.
     pub wake: extern "C" fn(ctx: *mut c_void),
+    /// Memory BAR bar (0-5) of addr as a CPU physical address, for
+    /// map_mmio: PCI and CPU addresses differ on some platforms.
+    pub pci_bar: extern "C" fn(ctx: *mut c_void, addr: PciAddr, bar: u8, out_phys: *mut u64) -> u32,
 }
 
 #[repr(C)]

@@ -29,6 +29,11 @@ pub struct Config {
     pub vc_size: u64,
     pub pcie: u64,
     pub pcie_size: u64,
+    /// PCI memory [mem_bus, mem_bus + mem_size) shows at mem_phys (the
+    /// outbound window).
+    pub mem_bus: u64,
+    pub mem_phys: u64,
+    pub mem_size: u64,
     /// PCIe devices reach RAM below this (the inbound window, 3 GiB).
     pub dma_end: u64,
 }
@@ -42,9 +47,22 @@ pub fn probe(t: &Fdt) -> Option<Config> {
     let (vc_bus, vc_phys, vc_size) = t.find_path("/soc")?.dma_ranges().next()?;
     let pcie = t.find_compatible("brcm,bcm2711-pcie")?;
     let (pcie_phys, pcie_size) = dt::reg(t, &pcie)?;
+    let (mem_bus, mem_scb, mem_size) = pcie.ranges().next()?;
+    let mem_phys = t.translate(&pcie, mem_scb)?;
     // PCI addresses map 1:1 onto /scb's, and /scb's onto the CPU's.
     let (_, dma_phys, dma_size) = pcie.dma_ranges().next()?;
-    Some(Config { mbox, vc_bus, vc_phys, vc_size, pcie: pcie_phys, pcie_size, dma_end: dma_phys.checked_add(dma_size)? })
+    Some(Config {
+        mbox,
+        vc_bus,
+        vc_phys,
+        vc_size,
+        pcie: pcie_phys,
+        pcie_size,
+        mem_bus,
+        mem_phys,
+        mem_size,
+        dma_end: dma_phys.checked_add(dma_size)?,
+    })
 }
 
 #[cfg(test)]
@@ -64,6 +82,9 @@ mod tests {
                 vc_size: 0x4000_0000,
                 pcie: 0xfd50_0000,
                 pcie_size: 0x9310,
+                mem_bus: 0xc000_0000,
+                mem_phys: 0x6_0000_0000,
+                mem_size: 0x4000_0000,
                 dma_end: 0xc000_0000,
             }
         );

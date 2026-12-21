@@ -1,6 +1,9 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use base_abi::{MTOS_ERR_INVALID_ARG, MTOS_ERR_IO, MTOS_ERR_NO_MEM, MTOS_ERR_TIMEOUT, MtStatus};
+use base_abi::{
+    MTOS_ERR_INVALID_ARG, MTOS_ERR_IO, MTOS_ERR_NO_MEM, MTOS_ERR_NOT_FOUND, MTOS_ERR_TIMEOUT, MTOS_ERR_UNSUPPORTED,
+    MtStatus,
+};
 use mtoskrnl_hal_core::{DmaConstraints, EarlyConsole, HalPlatform, Irql, PhysAddr, SpinLock, VirtAddr, cpu};
 use mtoskrnl_hal_cpu_aarch64::Psci;
 
@@ -31,6 +34,20 @@ const MISC_PCIE_STATUS: usize = 0x4068;
 const PHYLINKUP: u32 = 1 << 4;
 const DL_ACTIVE: u32 = 1 << 5;
 const SECONDARY_BUS: u8 = 0x19;
+// Outbound window 0: CPU addresses from base to limit, in MiB, reach PCI
+// memory from WIN0_LO/HI on.
+const WIN0_LO: usize = 0x400C;
+const WIN0_HI: usize = 0x4010;
+const WIN0_BASE_LIMIT: usize = 0x4070;
+const WIN0_BASE_HI: usize = 0x4080;
+const WIN0_LIMIT_HI: usize = 0x4084;
+// Config space: the command register, the root port's memory window and
+// a device's first BAR.
+const COMMAND: u8 = 0x04;
+const MEM_SPACE: u32 = 1 << 1;
+const BUS_MASTER: u32 = 1 << 2;
+const MEM_WINDOW: u8 = 0x20;
+const BAR0: u8 = 0x10;
 
 // The index/data pair must not interleave (mtoskrnl-design.md §4.1).
 static PCI: SpinLock<()> = SpinLock::new(85, Irql::Device, ());
@@ -41,6 +58,9 @@ pub struct Rpi {
     // The property buffer: HHDM address and what the VideoCore calls it.
     buf: usize,
     buf_bus: u32,
+    mem_bus: u64,
+    mem_phys: u64,
+    mem_size: u64,
     dma_end: u64,
     psci: Option<Psci>,
 }
@@ -74,7 +94,17 @@ impl Rpi {
         let (pa, va) = dma(BUF_LEN, cfg.vc_phys + cfg.vc_size)?;
         let bus = pa.0.checked_sub(cfg.vc_phys).map(|o| o + cfg.vc_bus).ok_or(MTOS_ERR_NO_MEM)?;
         let buf_bus = u32::try_from(bus).map_err(|_| MTOS_ERR_NO_MEM)?;
-        Ok(Rpi { mbox, pcie, buf: va.0, buf_bus, dma_end: cfg.dma_end, psci })
+        Ok(Rpi {
+            mbox,
+            pcie,
+            buf: va.0,
+            buf_bus,
+            mem_bus: cfg.mem_bus,
+            mem_phys: cfg.mem_phys,
+            mem_size: cfg.mem_size,
+            dma_end: cfg.dma_end,
+            psci,
+        })
     }
 
     pub fn link_up(&self) -> bool {
@@ -92,6 +122,62 @@ impl Rpi {
         let mut v = [(bus as u32) << 20];
         self.property(TAG_NOTIFY_XHCI_RESET, &mut v)?;
         Ok(true)
+    }
+
+    /// Puts BAR0 of the device below the root port at the start of the
+    /// device tree's outbound window, programming that window and the
+    /// root port's to match: the UEFI firmware assigns its own, which the
+    /// tree does not describe. Returns BAR0's PCI address. The device's
+    /// memory space is left as it was; its driver turns it on.
+    pub fn assign_bar0(&self) -> Result<u64, MtStatus> {
+        let bus = self.pci_read_cfg(0, 0, 0, SECONDARY_BUS, 1)? as u8;
+        if bus == 0 {
+            return Err(MTOS_ERR_NOT_FOUND);
+        }
+        let end = self.mem_bus + self.mem_size;
+        // The root port forwards only 32-bit memory, in 1 MiB steps.
+        if self.mem_size == 0 || end > 1 << 32 || self.mem_bus % (1 << 20) != 0 || self.mem_size % (1 << 20) != 0 {
+            return Err(MTOS_ERR_UNSUPPORTED);
+        }
+        let (base, limit) = (self.mem_phys >> 20, (self.mem_phys + self.mem_size - 1) >> 20);
+        wr(self.pcie, WIN0_LO, self.mem_bus as u32);
+        wr(self.pcie, WIN0_HI, (self.mem_bus >> 32) as u32);
+        wr(self.pcie, WIN0_BASE_LIMIT, (limit as u32 & 0xFFF) << 20 | (base as u32 & 0xFFF) << 4);
+        wr(self.pcie, WIN0_BASE_HI, (base >> 12) as u32 & 0xFF);
+        wr(self.pcie, WIN0_LIMIT_HI, (limit >> 12) as u32 & 0xFF);
+
+        let get = |b, off, w| self.pci_read_cfg(b, 0, 0, off, w);
+        // SAFETY: the platform owns the root port, and the device below it
+        // until its driver loads, which is after boot.
+        let set = |b, off, w, v| unsafe { self.pci_write_cfg(b, 0, 0, off, w, v) };
+        set(0, MEM_WINDOW, 4, (end - 1) as u32 & 0xFFF0_0000 | (self.mem_bus >> 16) as u32 & 0xFFF0)?;
+        set(0, COMMAND, 2, get(0, COMMAND, 2)? | MEM_SPACE | BUS_MASTER)?;
+
+        // The BAR is sized with decoding off, so the all-ones probe claims
+        // nothing.
+        let cmd = get(bus, COMMAND, 2)?;
+        set(bus, COMMAND, 2, cmd & !MEM_SPACE)?;
+        let lo = get(bus, BAR0, 4)?;
+        if lo & 1 != 0 {
+            return Err(MTOS_ERR_UNSUPPORTED);
+        }
+        let wide = (lo >> 1) & 3 == 2;
+        set(bus, BAR0, 4, u32::MAX)?;
+        let mut mask = (get(bus, BAR0, 4)? & !0xF) as u64 | 0xFFFF_FFFF << 32;
+        if wide {
+            set(bus, BAR0 + 4, 4, u32::MAX)?;
+            mask = mask & 0xFFFF_FFFF | (get(bus, BAR0 + 4, 4)? as u64) << 32;
+        }
+        let size = (!mask).wrapping_add(1);
+        if size == 0 || size > self.mem_size || self.mem_bus % size != 0 {
+            return Err(MTOS_ERR_NO_MEM);
+        }
+        set(bus, BAR0, 4, self.mem_bus as u32 | lo & 0xF)?;
+        if wide {
+            set(bus, BAR0 + 4, 4, (self.mem_bus >> 32) as u32)?;
+        }
+        set(bus, COMMAND, 2, cmd)?;
+        Ok(self.mem_bus)
     }
 
     /// One property-channel request: tag with val as its value buffer,
@@ -192,6 +278,10 @@ impl HalPlatform for Rpi {
             }
         }
         Ok(())
+    }
+
+    fn pci_mem_phys(&self, a: u64) -> Option<u64> {
+        a.checked_sub(self.mem_bus).filter(|&o| o < self.mem_size).map(|o| self.mem_phys + o)
     }
 
     fn power_off(&self) -> ! {

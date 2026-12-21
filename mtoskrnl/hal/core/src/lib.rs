@@ -328,6 +328,9 @@ pub trait HalPlatform: Sync {
     /// Config writes reprogram the device (BARs, bus mastering): the
     /// caller must be entitled to the function.
     unsafe fn pci_write_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8, val: u32) -> Result<(), MtStatus>;
+    /// Where the CPU sees PCI memory address a (a BAR's); None outside
+    /// the windows the platform forwards.
+    fn pci_mem_phys(&self, a: u64) -> Option<u64>;
     fn power_off(&self) -> !;
     fn reboot(&self) -> !;
 }

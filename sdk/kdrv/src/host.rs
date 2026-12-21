@@ -87,6 +87,13 @@ impl Host {
         ok((self.0.pci_write_cfg)(self.0.host_ctx, addr, offset, width, val))
     }
 
+    /// Memory BAR bar of addr as a physical address to map_mmio.
+    pub fn pci_bar(&self, addr: PciAddr, bar: u8) -> Result<u64, MtStatus> {
+        let mut pa = 0;
+        ok((self.0.pci_bar)(self.0.host_ctx, addr, bar, &mut pa))?;
+        Ok(pa)
+    }
+
     /// Lists the driver's endpoint as \srv\<name>; returns its channel.
     pub fn publish(&self, name: &str) -> Result<u64, MtStatus> {
         let mut chan = 0;

@@ -203,7 +203,7 @@ impl<'a> Fdt<'a> {
         }
         for d in (1..n.depth).rev() {
             let bus: Node<'a> = up[d]?;
-            let r = bus.ranges("ranges")?;
+            let r = bus.windows("ranges")?;
             if r.value.is_empty() {
                 continue;
             }
@@ -249,10 +249,16 @@ impl<'a> Node<'a> {
     /// (child, parent, size) windows from dma-ranges: how this bus's
     /// devices see their parent's addresses.
     pub fn dma_ranges(&self) -> Ranges<'a> {
-        self.ranges("dma-ranges").unwrap_or(Ranges { value: &[], child_cells: 0, parent_cells: 0, size_cells: 0 })
+        self.windows("dma-ranges").unwrap_or(Ranges { value: &[], child_cells: 0, parent_cells: 0, size_cells: 0 })
     }
 
-    fn ranges(&self, name: &str) -> Option<Ranges<'a>> {
+    /// (child, parent, size) windows from ranges: where this bus's
+    /// addresses show in its parent's.
+    pub fn ranges(&self) -> Ranges<'a> {
+        self.windows("ranges").unwrap_or(Ranges { value: &[], child_cells: 0, parent_cells: 0, size_cells: 0 })
+    }
+
+    fn windows(&self, name: &str) -> Option<Ranges<'a>> {
         let (child_cells, size_cells) = self.cells();
         Some(Ranges { value: self.prop(name)?, child_cells, parent_cells: self.addr_cells, size_cells })
     }

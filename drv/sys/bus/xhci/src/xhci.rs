@@ -12,9 +12,9 @@ use core::sync::atomic::{Ordering, fence};
 
 use base_abi::{
     MTOS_ERR_BROKEN_PIPE, MTOS_ERR_BUSY, MTOS_ERR_INVALID_ARG, MTOS_ERR_IO, MTOS_ERR_NOT_FOUND, MTOS_ERR_TIMEOUT,
-    MTOS_ERR_UNSUPPORTED, MtStatus,
+    MtStatus,
 };
-use sdk_kdrv::{Host, PciAddr};
+use sdk_kdrv::Host;
 
 /// The most one transfer moves: the size of the bounce buffer, aligned
 /// so that no TRB crosses a 64 KiB boundary.
@@ -260,18 +260,6 @@ pub struct Xhci {
 // under the sdk's lock.
 unsafe impl Send for Xhci {}
 
-fn bar0(h: &Host, a: PciAddr) -> Result<u64, MtStatus> {
-    let lo = h.pci_read_cfg(a, 0x10, 4)?;
-    if lo & 1 != 0 {
-        return Err(MTOS_ERR_UNSUPPORTED);
-    }
-    let mut pa = (lo & !0xF) as u64;
-    if (lo >> 1) & 3 == 2 {
-        pa |= (h.pci_read_cfg(a, 0x14, 4)? as u64) << 32;
-    }
-    Ok(pa)
-}
-
 fn portsc(p: u8) -> usize {
     PORTSC + 16 * (p as usize - 1)
 }
@@ -295,7 +283,7 @@ impl Xhci {
         // Memory space, bus mastering, and INTx off: it is polled.
         let cmd = h.pci_read_cfg(a, 4, 2)?;
         h.pci_write_cfg(a, 4, 2, cmd | 0x406)?;
-        let pa = bar0(&h, a)?;
+        let pa = h.pci_bar(a, 0)?;
         // The registers' extent is in the first of them.
         let cap = h.map_mmio(pa, CAP_LEN)?;
         let r = [CAPLENGTH, HCSPARAMS1, HCSPARAMS2, HCCPARAMS1, DBOFF, RTSOFF].map(|o| {
@@ -484,9 +472,13 @@ impl Xhci {
             return Err(MTOS_ERR_INVALID_ARG);
         }
         let r = portsc(p);
-        if self.op_rd(r) & CCS == 0 {
+        let s = self.op_rd(r);
+        if s & CCS == 0 {
             return Ok(None);
         }
+        // A SuperSpeed link trains by itself after the controller's reset
+        // and leaves PRC set, which would end the wait below at once.
+        self.op_wr(r, PP | s & CHANGES);
         self.op_wr(r, PP | PR);
         self.until(PORT_MS, || self.op_rd(r) & PRC != 0)?;
         let s = self.op_rd(r);

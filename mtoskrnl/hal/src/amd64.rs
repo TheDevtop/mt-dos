@@ -54,6 +54,10 @@ impl HalPlatform for Pc {
         unsafe { cpu::pci_write_cfg(bus, dev, func, offset, width, val) }
     }
 
+    fn pci_mem_phys(&self, a: u64) -> Option<u64> {
+        Some(a)
+    }
+
     // Powering off takes ACPI's \_S5 from AML, which nothing here reads.
     fn power_off(&self) -> ! {
         halt()
