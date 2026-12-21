@@ -759,6 +759,53 @@ fn usb_use(n: &mut Namespace) -> Result<bool, MtStatus> {
     Ok(hub && quiet && ep0 && inquired && passed)
 }
 
+// sys-usbstor.sys as blk1 over sys-xhci.sys, both from the boot bundle,
+// on QEMU's USB stick: a copy of the disk. Its GPT header reads, a block
+// in the gap before the backup GPT takes a write and reads it back, and
+// sys-fat on it reads C:\README.TXT.
+fn usbstor_ok(boot: &Namespace, info: &BootInfo) -> Result<bool, MtStatus> {
+    // SAFETY: the checks run before Phase 1 reclaims the bundle.
+    let b = Bundle::parse(unsafe { boot::bundle(info) }).map_err(|_| MTOS_ERR_BAD_FORMAT)?;
+    let drivers: [(&str, &[u8]); 3] = [
+        ("sys-xhci.sys", b""),
+        ("sys-usbstor.sys", b"usb=usb0;srv=blk1;dev=auto"),
+        ("sys-fat.sys", b"blk=blk1;part=auto"),
+    ];
+    let mut ids = Vec::new();
+    let r = (|| {
+        for (name, cfg) in drivers {
+            ids.push(mtoskrnl_drv::load(b.find(name).ok_or(MTOS_ERR_NOT_FOUND)?.data, cfg, &[])?);
+        }
+        stick_use(&mut boot.child(ClientId(19), MTOS_NS_COPY)?)
+    })();
+    let u = ids.iter().rev().fold(Ok(()), |a, id| a.and(mtoskrnl_drv::unload(*id, true)));
+    let r = r?;
+    u?;
+    Ok(r)
+}
+
+fn stick_use(n: &mut Namespace) -> Result<bool, MtStatus> {
+    for (srv, at) in [("\\srv\\blk1", "\\stick"), ("\\srv\\fat0", "\\stickfs")] {
+        let (s, _) = n.walk(srv)?;
+        let r = syscall::mount(n, s, at, MTOS_BIND_REPLACE, b"");
+        n.clunk(s)?;
+        r?;
+    }
+    let bsize = read_file(n, "\\stick\\bsize")? == b"512\n";
+    let (f, _) = n.walk("\\stick\\data")?;
+    let r = (|| -> Result<bool, MtStatus> {
+        n.open(f, ORDWR)?;
+        let at = n.stat(f)?.size - 64 * 512;
+        let gpt = n.read(f, 512, 512)?;
+        let block: Vec<u8> = (0..512u32).map(|i| (i * 7) as u8).collect();
+        n.write(f, at, &block)?;
+        Ok(gpt.starts_with(b"EFI PART") && n.read(f, at, 512)? == block)
+    })();
+    n.clunk(f)?;
+    let readme = read_file(n, "\\stickfs\\README.TXT")? == README;
+    Ok(bsize && r? && readme)
+}
+
 fn proc_ok(boot: &Namespace) -> Result<bool, MtStatus> {
     let child = spawn_test(boot.child(ClientId(11), MTOS_NS_COPY)?, &["test", "spin"])?;
     let mut n = boot.child(ClientId(12), MTOS_NS_COPY)?;
@@ -891,6 +938,14 @@ pub fn run(o: &mut impl Write, boot: &Namespace, info: &BootInfo) {
         }
         r => {
             let _ = writeln!(o, "drv: xhci {r:?}");
+        }
+    }
+    match usbstor_ok(boot, info) {
+        Ok(true) => {
+            let _ = writeln!(o, "drv: usbstor ok");
+        }
+        r => {
+            let _ = writeln!(o, "drv: usbstor {r:?}");
         }
     }
 }

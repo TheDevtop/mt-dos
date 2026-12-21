@@ -25,7 +25,8 @@ buffers. `lib.rs`: only `export_kdrv!(Usb0)`. `usb.rs` has none.
   entries, `CHUNK` bytes of bounce buffer, a page of interrupt buffer.
 - DMA memory is cleaned after the CPU writes it and invalidated before
   the CPU reads what the controller wrote: the Pi's PCIe does not snoop
-  the caches. Allocation cleans a block at once so no dirty line can
+  the caches. Allocation zeroes a block (the kernel's DMA pages may hold
+  a previous owner's TRBs) and cleans it at once, so no dirty line can
   later overwrite what the controller put there.
 - A TRB's cycle bit is written last; the doorbell follows a full fence.
 - One transfer at a time (under the sdk's lock) on the bounce buffer;

@@ -6,7 +6,9 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use base_abi::{MTOS_ERR_ACCESS, MTOS_ERR_BAD_FORMAT, MTOS_ERR_IO, MTOS_ERR_NO_MEM, MTOS_ERR_NOT_FOUND, MtStatus};
+use base_abi::{
+    MTOS_ERR_ACCESS, MTOS_ERR_BAD_FORMAT, MTOS_ERR_IO, MTOS_ERR_NO_MEM, MTOS_ERR_NOT_FOUND, MTOS_ERR_UNSUPPORTED, MtStatus,
+};
 use base_proto::{MAX_MSIZE, MAXWELEM, Msg, OREAD, ORDWR, decode};
 use sdk_kdrv::Host;
 
@@ -19,6 +21,7 @@ const END: u32 = 0x0FFF_FFFF;
 // The fids sys-fat uses as blk0's client.
 const ROOT_FID: u32 = 1;
 const DATA_FID: u32 = 2;
+const BSIZE_FID: u32 = 3;
 
 pub fn le16(b: &[u8], o: usize) -> u16 {
     u16::from_le_bytes([b[o], b[o + 1]])
@@ -36,6 +39,21 @@ fn byte_off(lba: u64) -> Result<u64, MtStatus> {
     lba.checked_mul(SECTOR as u64).ok_or(MTOS_ERR_IO)
 }
 
+// The disk's bsize must be SECTOR: FAT here is 512-byte sectors only.
+fn sector_size(host: Host, chan: u64) -> Result<(), MtStatus> {
+    let mut w = [""; MAXWELEM];
+    w[0] = "bsize";
+    host.call(chan, &Msg::Twalk { fid: ROOT_FID, new_fid: BSIZE_FID, nwname: 1, wname: w })?;
+    let r = host
+        .call(chan, &Msg::Topen { fid: BSIZE_FID, mode: OREAD })
+        .and_then(|_| host.call(chan, &Msg::Tread { fid: BSIZE_FID, offset: 0, count: 16 }));
+    let _ = host.call(chan, &Msg::Tclunk { fid: BSIZE_FID });
+    match decode(&r?, MAX_MSIZE)? {
+        (_, Msg::Rread { data }) if data == b"512\n" => Ok(()),
+        _ => Err(MTOS_ERR_UNSUPPORTED),
+    }
+}
+
 struct Disk {
     host: Host,
     chan: u64,
@@ -45,9 +63,11 @@ struct Disk {
 impl Disk {
     fn open(host: Host, chan: u64) -> Result<Disk, MtStatus> {
         host.call(chan, &Msg::Tattach { fid: ROOT_FID, args: b"" })?;
-        let mut w = [""; MAXWELEM];
-        w[0] = "data";
-        let r = host.call(chan, &Msg::Twalk { fid: ROOT_FID, new_fid: DATA_FID, nwname: 1, wname: w });
+        let r = sector_size(host, chan).and_then(|_| {
+            let mut w = [""; MAXWELEM];
+            w[0] = "data";
+            host.call(chan, &Msg::Twalk { fid: ROOT_FID, new_fid: DATA_FID, nwname: 1, wname: w })
+        });
         let _ = host.call(chan, &Msg::Tclunk { fid: ROOT_FID });
         r?;
         let d = Disk { host, chan, ro: false };

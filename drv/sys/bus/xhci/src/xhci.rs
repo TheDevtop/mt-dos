@@ -401,11 +401,14 @@ impl Xhci {
         Ok(())
     }
 
-    // Zeroed DMA memory the controller can reach, written back so no
-    // dirty line lands on what the controller writes later.
+    // Zeroed DMA memory the controller can reach (a reused ring page must
+    // hold no stale TRBs), written back so no dirty line lands on what the
+    // controller writes later.
     fn alloc(&mut self, len: usize, align: usize) -> Result<(u64, *mut u8), MtStatus> {
         let (pa, va) = self.host.alloc_dma(len, align, self.max_phys)?;
         self.dma.push((pa, va, len));
+        // SAFETY: the block is ours, len long.
+        unsafe { ptr::write_bytes(va, 0, len) };
         self.clean(va, len);
         Ok((pa, va))
     }

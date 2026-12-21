@@ -184,14 +184,16 @@ pub fn build(root: &Path) -> Result<PathBuf, String> {
         build_elf(root, root, "amd64", p, "exe.ld", "--bins", &[&lib])?;
     }
     let dd = drv.join("target/amd64-unknown-mtos/debug");
-    // sys-test.sys, sys-ps2kbd.sys and sys-xhci.sys are for test-qemu's
-    // checks, not boot-critical; sm.exe loads sys-ps2kbd.sys from \drv\.
+    // sys-test.sys, sys-ps2kbd.sys, sys-xhci.sys and sys-usbstor.sys are
+    // for test-qemu's checks, not boot-critical; sm.exe loads
+    // sys-ps2kbd.sys from \drv\.
     let bnd = pack(&[
         ("sys-virtio-blk.sys", read(&dd.join("libsys_virtio_blk.so"))?, MTDB_FLAG_BOOT_CRITICAL),
         ("sys-fat.sys", read(&dd.join("libsys_fat.so"))?, MTDB_FLAG_BOOT_CRITICAL),
         ("sys-test.sys", read(&dd.join("libsys_test.so"))?, 0),
         ("sys-ps2kbd.sys", read(&dd.join("libsys_ps2kbd.so"))?, 0),
         ("sys-xhci.sys", read(&dd.join("libsys_xhci.so"))?, 0),
+        ("sys-usbstor.sys", read(&dd.join("libsys_usbstor.so"))?, 0),
     ]);
     let bnd_path = out.join("boot.bnd");
     fs::write(&bnd_path, &bnd).map_err(|e| format!("{}: {e}", bnd_path.display()))?;
@@ -258,7 +260,7 @@ fn image(out: &Path, copies: Vec<(PathBuf, String)>) -> Result<PathBuf, String> 
 
 const MTDB_FLAG_BOOT_CRITICAL: u32 = 1;
 // The amd64 drivers built, by package.
-pub const SYS_DRIVERS: [&str; 5] = ["sys-virtio-blk", "sys-fat", "sys-test", "sys-ps2kbd", "sys-xhci"];
+pub const SYS_DRIVERS: [&str; 6] = ["sys-virtio-blk", "sys-fat", "sys-test", "sys-ps2kbd", "sys-xhci", "sys-usbstor"];
 // The exes in C:\MTOS\Programs\: (package, binary), installed as <binary>.exe.
 pub const PROGRAMS: [(&str, &str); 6] =
     [("usr-sm", "sm"), ("usr-cmd", "cmd"), ("usr-a", "a"), ("usr-b", "b"), ("usr-ldrtest", "ldrtest"), ("usr-stdtest", "stdtest")];
@@ -288,7 +290,7 @@ const README: &str = "Welcome to MTOS.\n";
 const KEYS: &str = "sendkey h\nsendkey i\nsendkey ret\n";
 
 // What the boot must print, in order, up to sm.exe.
-const EXPECT: [&str; 34] = [
+const EXPECT: [&str; 35] = [
     "MTOS boot ok",
     "mtoskrnl ok",
     "hal: gdt idt ok",
@@ -322,6 +324,7 @@ const EXPECT: [&str; 34] = [
     "kbd: ready",
     "drv: ps2kbd ok",
     "drv: xhci ok",
+    "drv: usbstor ok",
     "sys-virtio-blk: blk0: ",
 ];
 
@@ -388,9 +391,9 @@ fn qemu(root: &Path) -> Result<Command, String> {
     let vars_src = env::var("OVMF_VARS").unwrap_or("/usr/share/edk2/ovmf/OVMF_VARS.fd".into());
     let vars = root.join("target/mtos-amd64/vars.fd");
     fs::copy(&vars_src, &vars).map_err(|e| format!("{vars_src}: {e}"))?;
-    // xhci_ok's USB stick.
+    // The USB stick of xhci_ok and usbstor_ok: a copy of the disk.
     let stick = root.join("target/mtos-amd64/stick.img");
-    fs::write(&stick, vec![0u8; 1 << 20]).map_err(|e| format!("{}: {e}", stick.display()))?;
+    fs::copy(&disk, &stick).map_err(|e| format!("{}: {e}", stick.display()))?;
     let mut c = Command::new("qemu-system-x86_64");
     c.args(["-machine", "q35", "-cpu", "max", "-m", "256M", "-smp", "1"])
         .args(["-nodefaults", "-device", "VGA", "-serial", "stdio", "-no-reboot"])
@@ -514,7 +517,7 @@ pub fn check_aarch64(root: &Path) -> Result<(), String> {
     for p in ["usr-sm", "usr-cmd"] {
         build_elf(root, root, "aarch64", p, "exe.ld", "--bins", &[&lib])?;
     }
-    for p in ["sys-virtio-blk", "sys-fat", "sys-test", "sys-xhci"] {
+    for p in ["sys-virtio-blk", "sys-fat", "sys-test", "sys-xhci", "sys-usbstor"] {
         build_elf(root, &root.join("drv"), "aarch64", p, "sys.ld", "--lib", &[])?;
     }
     Ok(())

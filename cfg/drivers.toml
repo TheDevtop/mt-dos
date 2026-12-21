@@ -30,3 +30,10 @@ arch = "aarch64"
 match = { pci_class = "0C:03:30" }
 srv = "usb0"
 boot = true
+
+[driver.usb_storage]
+path = "\\drv\\sys-usbstor.sys"
+ring = "kernel"
+arch = "aarch64"
+srv = "blk0"
+boot = true

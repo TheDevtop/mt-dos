@@ -4,6 +4,7 @@ members = [
     "sys/bus/xhci",
     "sys/fs/fat",
     "sys/hid/ps2kbd",
+    "sys/st/usbstor",
     "sys/st/vblk",
     "sys/test",
 ]
