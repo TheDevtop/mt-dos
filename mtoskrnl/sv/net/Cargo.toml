@@ -8,4 +8,4 @@ base-abi = { path = "../../../base/abi" }
 base-proto = { path = "../../../base/proto" }
 mtoskrnl-ke-ts = { path = "../../ke/ts" }
 mtoskrnl-msg = { path = "../../msg" }
-smoltcp = { version = "0.14", default-features = false, features = ["alloc", "medium-ip", "proto-ipv4", "socket-tcp", "socket-udp"] }
+smoltcp = { version = "0.14", default-features = false, features = ["alloc", "medium-ethernet", "medium-ip", "proto-ipv4", "socket-tcp", "socket-udp"] }

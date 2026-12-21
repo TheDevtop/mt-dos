@@ -1,0 +1,13 @@
+[package]
+name = "usr-dial"
+version = "0.1.0"
+edition.workspace = true
+
+[[bin]]
+name = "dial"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+sdk-std = { path = "../../sdk/std" }

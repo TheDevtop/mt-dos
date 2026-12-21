@@ -155,3 +155,47 @@ fn udp_over_loopback() {
     assert_eq!(t.read(r).unwrap(), "127.0.0.1!9\n");
     assert_eq!(t.write(cctl, "bogus"), Err(MTOS_ERR_INVALID_ARG));
 }
+
+// Two stacks, each with a NIC, wired together: one dials the other's
+// announced port over Ethernet, ARP first.
+#[test]
+fn ethernet() {
+    let (mut a, mut b) = (T::new(), T::new());
+    a.n.nic("ether0", [2, 0, 0, 0, 0, 1]).unwrap();
+    // An address given before the NIC is kept for it; b's comes after.
+    let f = b.open(&["ipifc"]).unwrap();
+    b.write(f, "add ether0 10.0.0.2/24").unwrap();
+    b.n.nic("ether0", [2, 0, 0, 0, 0, 2]).unwrap();
+    let f = a.open(&["ipifc"]).unwrap();
+    a.write(f, "add ether0 10.0.0.1/24 10.0.0.254").unwrap();
+    assert_eq!(a.read(f).unwrap(), "0 lo 127.0.0.1/8 mtu 65535\n1 ether0 10.0.0.1/24 mtu 1514\n");
+    assert_eq!(a.write(f, "add ether0 10.0.0.1"), Err(MTOS_ERR_INVALID_ARG));
+    let f = a.open(&["iproute"]).unwrap();
+    assert_eq!(a.read(f).unwrap(), "127.0.0.0/8 lo\n10.0.0.0/24 ether0\n0.0.0.0/0 ether0 10.0.0.254\n");
+
+    let (n, ctl) = b.clone("tcp");
+    b.write(ctl, "announce 7").unwrap();
+    let (m, dial) = a.clone("tcp");
+    a.write(dial, "connect 10.0.0.2!7").unwrap();
+    let wire = |a: &mut T, b: &mut T| {
+        for _ in 0..50 {
+            while let Some(f) = a.n.engine().output(1) {
+                assert!(f.len() >= 60);
+                b.n.engine().input(1, &f);
+            }
+            while let Some(f) = b.n.engine().output(1) {
+                a.n.engine().input(1, &f);
+            }
+        }
+    };
+    wire(&mut a, &mut b);
+    let l = b.open(&["tcp", &n, "listen"]).unwrap();
+    let c = b.read(l).unwrap();
+    let d = a.open(&["tcp", &m, "data"]).unwrap();
+    a.write(d, "hello").unwrap();
+    wire(&mut a, &mut b);
+    let e = b.open(&["tcp", &c, "data"]).unwrap();
+    assert_eq!(b.recv(e).unwrap(), "hello");
+    let r = b.open(&["tcp", &c, "remote"]).unwrap();
+    assert_eq!(b.read(r).unwrap(), "10.0.0.1!49152\n");
+}

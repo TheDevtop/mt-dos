@@ -550,6 +550,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "usr-dial"
+version = "0.1.0"
+dependencies = [
+ "sdk-std",
+]
+
+[[package]]
 name = "usr-ldrtest"
 version = "0.1.0"
 dependencies = [

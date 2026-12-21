@@ -56,6 +56,29 @@ mount = true
 srv = "mou0"
 boot = false
 
+# Ethernet: the Pi 4's GENET (its PHY at MDIO address 1) and, for
+# test-qemu -a, a virtio network device on virtio-mmio, which nothing on
+# the Pi matches. Either posts ether0, which the kernel attaches to \net\
+# and \cfg\net gives an address.
+[driver.genet]
+path = "\\drv\\udrv-genet.exe"
+ring = "user"
+arch = "aarch64"
+hw = true
+match = { dt = "brcm,bcm2711-genet-v5" }
+cfg = "phy=1"
+srv = "ether0"
+boot = false
+
+[driver.vnet]
+path = "\\drv\\udrv-vnet.exe"
+ring = "user"
+arch = "aarch64"
+hw = true
+match = { dt = "virtio,mmio" }
+srv = "ether0"
+boot = false
+
 # The Pi 4's microSD card, \srv\sd0, and its FAT32 volume, \srv\fat1,
 # which \cfg\mounts puts at D:\. On amd64 test-qemu's card is in QEMU's
 # sdhci-pci, at the address OVMF gives it (no device tree there).

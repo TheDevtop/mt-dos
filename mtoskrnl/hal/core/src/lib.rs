@@ -297,6 +297,8 @@ pub struct DtDevice {
     pub reg: Vec<(u64, u64)>,
     /// Those of its interrupts that go to the GIC.
     pub interrupts: Vec<DtIrq>,
+    /// Its local-mac-address, as the firmware filled it in.
+    pub mac: Option<[u8; 6]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

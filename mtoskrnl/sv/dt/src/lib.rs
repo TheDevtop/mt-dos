@@ -5,7 +5,8 @@
 //! '.' (soc.serial@7e215040), holding compatible (one string per line,
 //! most specific first), reg ("addr len" lines, CPU physical, hex) and
 //! interrupts ("intid trigger" lines: the GIC INTID, then edge-rising,
-//! edge-falling, level-high or level-low).
+//! edge-falling, level-high or level-low) and mac (its local-mac-address
+//! as 12 hex digits, empty if it has none).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -23,17 +24,17 @@ use base_proto::{PROTO_VERSION, QID_DIR, QID_FILE, Qid, ReqCtx, STAT_READ, Serve
 use mtoskrnl_hal_core::DtDevice;
 use mtoskrnl_msg::{Endpoint, Served};
 
-const FILES: [&str; 3] = ["compatible", "reg", "interrupts"];
+const FILES: [&str; 4] = ["compatible", "reg", "interrupts", "mac"];
 
-// A qid path: 0 the root; a device's directory (i + 1) << 2, its files
-// that plus 1 to 3.
+// A qid path: 0 the root; a device's directory (i + 1) << 3, its files
+// that plus 1 to 4.
 fn dir(i: usize) -> u64 {
-    (i as u64 + 1) << 2
+    (i as u64 + 1) << 3
 }
 
 pub struct Dt {
     // Each device's name and its files' text.
-    devs: Vec<(String, [Vec<u8>; 3])>,
+    devs: Vec<(String, [Vec<u8>; 4])>,
     fids: BTreeMap<u32, u64>,
 }
 
@@ -60,7 +61,7 @@ fn trigger(flags: u32) -> String {
 }
 
 fn qid(path: u64) -> Qid {
-    let kind = if path & 3 == 0 { QID_DIR } else { QID_FILE };
+    let kind = if path & 7 == 0 { QID_DIR } else { QID_FILE };
     Qid { kind, version: 0, path }
 }
 
@@ -88,7 +89,11 @@ impl Dt {
             for i in &d.interrupts {
                 irq += &format!("{} {}\n", i.intid, trigger(i.flags));
             }
-            self.devs.push((name, [c.into_bytes(), r.into_bytes(), irq.into_bytes()]));
+            let mut mac = String::new();
+            if let Some(m) = d.mac {
+                mac = m.iter().map(|b| format!("{b:02x}")).collect::<String>() + "\n";
+            }
+            self.devs.push((name, [c.into_bytes(), r.into_bytes(), irq.into_bytes(), mac.into_bytes()]));
         }
     }
 
@@ -98,15 +103,15 @@ impl Dt {
 
     // The file at path, if it is one.
     fn data(&self, path: u64) -> Option<&[u8]> {
-        let (i, f) = ((path >> 2).checked_sub(1)? as usize, (path & 3) as usize);
+        let (i, f) = ((path >> 3).checked_sub(1)? as usize, (path & 7) as usize);
         Some(&self.devs.get(i)?.1.get(f.checked_sub(1)?)?[..])
     }
 
     fn stat_of(&self, path: u64) -> Stat {
-        let (name, len) = match (path >> 2).checked_sub(1).and_then(|i| self.devs.get(i as usize)) {
+        let (name, len) = match (path >> 3).checked_sub(1).and_then(|i| self.devs.get(i as usize)) {
             None => ("", 0),
-            Some((n, _)) if path & 3 == 0 => (n.as_str(), 0),
-            Some(_) => (FILES[(path & 3) as usize - 1], self.data(path).map_or(0, |d| d.len())),
+            Some((n, _)) if path & 7 == 0 => (n.as_str(), 0),
+            Some(_) => (FILES[(path & 7) as usize - 1], self.data(path).map_or(0, |d| d.len())),
         };
         let mut s = Stat::new(qid(path), STAT_READ, len as u64, 0);
         let _ = s.set_name(name);
@@ -137,7 +142,7 @@ impl Server for Dt {
         for n in wnames {
             let next = match at {
                 0 => self.devs.iter().position(|(x, _)| x == n).map(dir),
-                p if p & 3 == 0 => FILES.iter().position(|x| x == n).map(|f| p | (f as u64 + 1)),
+                p if p & 7 == 0 => FILES.iter().position(|x| x == n).map(|f| p | (f as u64 + 1)),
                 _ => None,
             };
             let Some(p) = next else {
@@ -164,8 +169,8 @@ impl Server for Dt {
             let v: Vec<Stat> = (0..self.devs.len()).map(|i| self.stat_of(dir(i))).collect();
             return dir_read(&v, offset, out);
         }
-        if p & 3 == 0 {
-            let v: Vec<Stat> = (1..=3).map(|f| self.stat_of(p | f)).collect();
+        if p & 7 == 0 {
+            let v: Vec<Stat> = (1..=4).map(|f| self.stat_of(p | f)).collect();
             return dir_read(&v, offset, out);
         }
         let d = self.data(p).ok_or(MTOS_ERR_NOT_FOUND)?;
@@ -175,7 +180,7 @@ impl Server for Dt {
         Ok(n)
     }
     fn write(&mut self, _: ReqCtx, fid: u32, _: u64, _: &[u8]) -> Result<usize, MtStatus> {
-        if self.fid(fid)? & 3 == 0 {
+        if self.fid(fid)? & 7 == 0 {
             return Err(MTOS_ERR_IS_DIR);
         }
         Err(MTOS_ERR_ACCESS)

@@ -131,7 +131,8 @@ pub fn devices(t: &Fdt) -> Vec<DtDevice> {
                 }
             }
         }
-        v.push(DtDevice { path, compatible, reg, interrupts });
+        let mac = n.prop("local-mac-address").and_then(|m| <[u8; 6]>::try_from(m).ok());
+        v.push(DtDevice { path, compatible, reg, interrupts, mac });
     }
     v
 }
@@ -193,6 +194,11 @@ mod tests {
         let mmc = d.iter().find(|d| d.path == "/emmc2bus/mmc@7e340000").unwrap();
         assert_eq!(mmc.reg, [(0xfe34_0000, 0x100)]);
         assert_eq!(mmc.interrupts, [DtIrq { intid: 158, flags: 4 }]);
+        // GENET, behind /scb; the firmware adds its local-mac-address at
+        // boot, which this file has none of.
+        let eth = d.iter().find(|d| d.compatible.iter().any(|c| c == "brcm,bcm2711-genet-v5")).unwrap();
+        assert_eq!(eth.reg, [(0xfd58_0000, 0x10000)]);
+        assert_eq!(eth.mac, None);
         let aux = d.iter().find(|d| d.path == "/soc/serial@7e215040").unwrap();
         assert_eq!(aux.interrupts, [DtIrq { intid: 125, flags: 4 }]);
         let off = t.find_path("/soc/serial@7e201400").unwrap();

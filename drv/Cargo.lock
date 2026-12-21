@@ -101,6 +101,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "udrv-genet"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "sdk-std",
+ "sdk-udrv",
+]
+
+[[package]]
 name = "udrv-kbd"
 version = "0.1.0"
 dependencies = [
@@ -132,6 +142,16 @@ dependencies = [
 
 [[package]]
 name = "udrv-test"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "sdk-std",
+ "sdk-udrv",
+]
+
+[[package]]
+name = "udrv-vnet"
 version = "0.1.0"
 dependencies = [
  "base-abi",

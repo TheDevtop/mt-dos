@@ -176,7 +176,7 @@ pub fn post_srv(ns: &Namespace, name: &str, fid: MtFid) -> Result<(), MtStatus> 
     }
     let c = msg::open_channel(mtoskrnl_sv_pipe::post(f.sfid)?)?;
     mtoskrnl_sv_srv::publish(name, c)?;
-    crate::boot::keyboard(name, c)
+    crate::boot::published(name, c)
 }
 
 /// MtMount: mounts the channel fid names in \srv\ at dst.

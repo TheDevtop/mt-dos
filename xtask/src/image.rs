@@ -5,7 +5,8 @@
 
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 
 const BUILD_STD: [&str; 2] = ["-Zbuild-std=core,compiler_builtins,alloc", "-Zbuild-std-features=compiler-builtins-mem"];
 const SECTOR: usize = 512;
-const PART_KIB: usize = 48 * 1024;
+const PART_KIB: usize = 64 * 1024;
 const PART_LBA: usize = 2048;
 
 fn run(cmd: &mut Command) -> Result<(), String> {
@@ -221,8 +222,14 @@ pub fn driver_lib(p: &str) -> String {
 
 /// The Ring 3 drivers in C:\MTOS\Drivers\, on both: (package, binary),
 /// installed as <binary>.exe.
-pub const UDRVS: [(&str, &str); 4] =
-    [("udrv-kbd", "udrv-kbd"), ("udrv-mou", "udrv-mou"), ("udrv-sd", "udrv-sd"), ("udrv-test", "udrv-test")];
+pub const UDRVS: [(&str, &str); 6] = [
+    ("udrv-genet", "udrv-genet"),
+    ("udrv-kbd", "udrv-kbd"),
+    ("udrv-mou", "udrv-mou"),
+    ("udrv-sd", "udrv-sd"),
+    ("udrv-test", "udrv-test"),
+    ("udrv-vnet", "udrv-vnet"),
+];
 
 /// Builds everything for arch and returns the disk image path.
 pub fn build(root: &Path, arch: &Arch) -> Result<PathBuf, String> {
@@ -262,6 +269,7 @@ pub fn build(root: &Path, arch: &Arch) -> Result<PathBuf, String> {
         (dll, "/MTOS/Library/mtos.dll".into()),
         (root.join("cfg/drivers.toml"), "/MTOS/Config/drivers.toml".into()),
         (root.join("cfg/mounts"), "/MTOS/Config/mounts".into()),
+        (root.join("cfg/net"), "/MTOS/Config/net".into()),
     ];
     for p in arch.on_disk {
         copies.push((dd.join(driver_lib(p)), format!("/MTOS/Drivers/{p}.sys")));
@@ -296,8 +304,15 @@ fn image(out: &Path, copies: Vec<(PathBuf, String)>) -> Result<PathBuf, String> 
 
 const MTDB_FLAG_BOOT_CRITICAL: u32 = 1;
 // The exes in C:\MTOS\Programs\: (package, binary), installed as <binary>.exe.
-pub const PROGRAMS: [(&str, &str); 6] =
-    [("usr-sm", "sm"), ("usr-cmd", "cmd"), ("usr-a", "a"), ("usr-b", "b"), ("usr-ldrtest", "ldrtest"), ("usr-stdtest", "stdtest")];
+pub const PROGRAMS: [(&str, &str); 7] = [
+    ("usr-sm", "sm"),
+    ("usr-cmd", "cmd"),
+    ("usr-dial", "dial"),
+    ("usr-a", "a"),
+    ("usr-b", "b"),
+    ("usr-ldrtest", "ldrtest"),
+    ("usr-stdtest", "stdtest"),
+];
 const MTDLL_ARGS: [&str; 2] = ["-soname=mtos.dll", "-eLdrInitializeThunk"];
 // Parents before children: mmd does not make them.
 const DIRS: [&str; 15] = [
@@ -374,7 +389,7 @@ const EXPECT: [&str; 39] = [
 
 // What the aarch64 boot must print, in order, up to sm.exe: its checks,
 // C:\ from the USB disk, then the USB keyboard and mouse.
-const EXPECT_AARCH64: [&str; 33] = [
+const EXPECT_AARCH64: [&str; 34] = [
     "MTOS boot ok",
     "mtoskrnl ok",
     "hal: vectors ok",
@@ -408,6 +423,7 @@ const EXPECT_AARCH64: [&str; 33] = [
     "boot: C:\\ mounted",
     "udrv-kbd: kbd1: \\usb\\",
     "udrv-mou: mou0: \\usb\\",
+    "udrv-vnet: ether0: 525400123456",
 ];
 
 // Then sm.exe and cmd.exe, on both: each line to wait for, and what to
@@ -443,9 +459,15 @@ const SESSION_AMD64: [(&str, &str); 5] = [
     ("boot: C:\\MTOS\\Programs\\sm.exe exited 0", ""),
 ];
 
-// The aarch64 session goes on at the USB keyboard (USB_KEYS).
-const SESSION_AARCH64: [(&str, &str); 3] =
-    [("mmio ok", ""), ("         0 C", "exit\n"), ("boot: C:\\MTOS\\Programs\\sm.exe exited 0", "")];
+// The aarch64 session goes on at the USB keyboard (USB_KEYS), then dials
+// the host through the virtio NIC: QEMU's user networking takes 10.0.2.2
+// to the host, where echo_server listens on {port}.
+const SESSION_AARCH64: [(&str, &str); 4] = [
+    ("mmio ok", ""),
+    ("         0 C", "a.exe | dial.exe tcp!10.0.2.2!{port}\n"),
+    ("net: HELLO, PIPE", "exit\n"),
+    ("boot: C:\\MTOS\\Programs\\sm.exe exited 0", ""),
+];
 
 // Builds the image and returns QEMU/OVMF set to boot it, COM1 on stdio.
 fn qemu(root: &Path) -> Result<Command, String> {
@@ -514,7 +536,11 @@ fn qemu_aarch64(root: &Path) -> Result<Command, String> {
         .arg("-drive")
         .arg(format!("if=none,id=disk,format=raw,file={}", disk.display()))
         .args(["-device", "qemu-xhci,id=xhci", "-device", "usb-storage,bus=xhci.0,drive=disk"])
-        .args(["-device", "usb-kbd,bus=xhci.0", "-device", "usb-mouse,bus=xhci.0"]);
+        .args(["-device", "usb-kbd,bus=xhci.0", "-device", "usb-mouse,bus=xhci.0"])
+        .args(["-global", "virtio-mmio.force-legacy=false"])
+        // sm hands udrv-vnet the first virtio-mmio window in the DT, the
+        // lowest; QEMU fills the highest first unless told.
+        .args(["-netdev", "user,id=net0", "-device", "virtio-net-device,netdev=net0,bus=virtio-mmio-bus.0"]);
     Ok(c)
 }
 
@@ -546,9 +572,10 @@ pub fn test_qemu(root: &Path, aarch64: bool) -> Result<(), String> {
     });
 
     let deadline = Instant::now() + Duration::from_secs(60);
-    let steps: Vec<(&str, &str)> = match aarch64 {
-        true => EXPECT_AARCH64.iter().map(|e| (*e, "")).chain(SESSION).chain(SESSION_AARCH64).collect(),
-        false => EXPECT.iter().map(|e| (*e, "")).chain(SESSION).chain(SESSION_AMD64).collect(),
+    let port = echo_server()?.to_string();
+    let steps: Vec<(&str, String)> = match aarch64 {
+        true => EXPECT_AARCH64.iter().map(|e| (*e, "")).chain(SESSION).chain(SESSION_AARCH64).map(|(e, t)| (e, t.replace("{port}", &port))).collect(),
+        false => EXPECT.iter().map(|e| (*e, "")).chain(SESSION).chain(SESSION_AMD64).map(|(e, t)| (e, t.to_string())).collect(),
     };
     let keys = if aarch64 { USB_KEYS } else { PS2_KEYS };
     let mut next = 0;
@@ -584,6 +611,23 @@ pub fn test_qemu(root: &Path, aarch64: bool) -> Result<(), String> {
         Some(e) => Err(e),
         None => Ok(()),
     }
+}
+
+// dial.exe's far end: answers the first thing it reads with "net: " and
+// that in upper case, then hangs up.
+fn echo_server() -> Result<u16, String> {
+    let l = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("listen: {e}"))?;
+    let port = l.local_addr().map_err(|e| format!("listen: {e}"))?.port();
+    thread::spawn(move || {
+        let Ok((mut s, _)) = l.accept() else {
+            return;
+        };
+        let mut b = [0u8; 1024];
+        if let Ok(n) = s.read(&mut b) {
+            let _ = s.write_all(format!("net: {}", String::from_utf8_lossy(&b[..n]).to_uppercase()).as_bytes());
+        }
+    });
+    Ok(port)
 }
 
 /// Builds every image the aarch64 gate covers: the aarch64 disk image's,

@@ -44,6 +44,7 @@ members = [
     "usr/a",
     "usr/b",
     "usr/cmd",
+    "usr/dial",
     "usr/ldrtest",
     "usr/sm",
     "usr/stdtest",

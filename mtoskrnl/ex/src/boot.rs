@@ -10,7 +10,7 @@ use alloc::vec;
 use core::fmt::{self, Write};
 use core::sync::atomic::Ordering;
 
-use base_abi::{MTOS_BIND_BEFORE, MTOS_BIND_CREATE, MTOS_BIND_REPLACE, MTOS_CAP_ALL, MTOS_ERR_BUSY, MTOS_ERR_NOT_FOUND, MTOS_ERR_UNSUPPORTED, MTOS_NS_COPY, MtStatus};
+use base_abi::{MTOS_BIND_BEFORE, MTOS_BIND_CREATE, MTOS_BIND_REPLACE, MTOS_CAP_ALL, MTOS_ERR_BUSY, MTOS_ERR_NOT_FOUND, MTOS_ERR_TIMEOUT, MTOS_ERR_UNSUPPORTED, MTOS_NS_COPY, MtStatus};
 use base_bootabi::{
     BOOT_ABI_VERSION, BootBundleKind, BootInfo, BootMemoryKind, BootMemoryRegion, Bundle, HHDM_BASE,
     MTDB_FLAG_BOOT_CRITICAL,
@@ -141,7 +141,7 @@ struct Publisher;
 impl mtoskrnl_drv::EndpointPublisher for Publisher {
     fn publish(&self, name: &str, chan: ChannelId) -> Result<(), MtStatus> {
         mtoskrnl_sv_srv::publish(name, chan)?;
-        keyboard(name, chan)
+        published(name, chan)
     }
     fn lookup(&self, name: &str) -> Option<ChannelId> {
         mtoskrnl_sv_srv::lookup(name)
@@ -170,32 +170,39 @@ impl mtoskrnl_drv::IrqRouter for Router {
 
 static ROUTER: Router = Router;
 
-/// A keyboard, \srv\kbd<n> from a driver or a Ring 3 post, is fed into
-/// \dev\cons.
-pub fn keyboard(name: &str, chan: ChannelId) -> Result<(), MtStatus> {
-    let n = name.strip_prefix("kbd").unwrap_or("");
-    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
-        return Ok(());
+/// What a driver publishes or a Ring 3 server posts in \srv\ that the
+/// kernel uses itself: a keyboard, kbd<n>, is fed into \dev\cons; a NIC,
+/// ether<n>, is attached to \net\.
+pub fn published(name: &str, chan: ChannelId) -> Result<(), MtStatus> {
+    let num = |prefix| name.strip_prefix(prefix).filter(|n| !n.is_empty()).and_then(|n| n.parse::<u16>().ok());
+    if num("kbd").is_some() {
+        ts::spawn(kbd_feeder, chan.0 as usize)?;
     }
-    ts::spawn(kbd_feeder, chan.0 as usize)?;
+    if let Some(n) = num("ether") {
+        ts::spawn(ether_pump, (chan.0 as usize) << 16 | n as usize)?;
+    }
     Ok(())
 }
 
-// A keyboard's data into \dev\cons, until the keyboard goes. A driver
-// publishes from inside its entry, so the first attach may find it still
-// loading.
-fn kbd_feeder(chan: usize) {
-    let c = ChannelId(chan as u64);
+// The fid of name in the server on c. A driver publishes from inside its
+// entry, so the first attach may find it still loading.
+fn srv_file(c: ChannelId, name: &str) -> Option<u32> {
     let root = loop {
         match msg::attach(c, KERNEL, b"") {
             Ok((f, _)) => break f,
             Err(MTOS_ERR_BUSY) => ts::sleep(10_000_000),
-            Err(_) => return,
+            Err(_) => return None,
         }
     };
-    let data = msg::walk(c, KERNEL, root, &["data"]).ok().and_then(|w| w.0);
+    let f = msg::walk(c, KERNEL, root, &[name]).ok().and_then(|w| w.0);
     let _ = msg::clunk(c, KERNEL, root);
-    let Some(data) = data else {
+    f
+}
+
+// A keyboard's data into \dev\cons, until the keyboard goes.
+fn kbd_feeder(chan: usize) {
+    let c = ChannelId(chan as u64);
+    let Some(data) = srv_file(c, "data") else {
         return;
     };
     if msg::open(c, KERNEL, data, OREAD).is_ok() {
@@ -204,6 +211,49 @@ fn kbd_feeder(chan: usize) {
         }
     }
     let _ = msg::clunk(c, KERNEL, data);
+}
+
+// A NIC's frames between its data and \net\, until a read fails. A read
+// gives a frame or, after a few ms, MTOS_ERR_TIMEOUT, so the frames the
+// stack has for the NIC go out in between.
+fn ether_pump(arg: usize) {
+    let (c, name) = (ChannelId((arg >> 16) as u64), format!("ether{}", arg & 0xFFFF));
+    let (Some(data), Some(addr)) = (srv_file(c, "data"), srv_file(c, "addr")) else {
+        return;
+    };
+    let mac = msg::open(c, KERNEL, addr, OREAD).and_then(|_| msg::read(c, KERNEL, addr, 0, 64)).ok().and_then(|b| mac(&b));
+    let _ = msg::clunk(c, KERNEL, addr);
+    let net = match mac {
+        Some(m) if msg::open(c, KERNEL, data, ORDWR).is_ok() => mtoskrnl_sv_net::attach(&name, m).ok(),
+        _ => None,
+    };
+    if let Some(net) = net {
+        loop {
+            match msg::read(c, KERNEL, data, 0, mtoskrnl_sv_net::ETHER_MTU as u32) {
+                Ok(f) if !f.is_empty() => mtoskrnl_sv_net::input(net, &f),
+                Ok(_) | Err(MTOS_ERR_TIMEOUT) => {}
+                Err(_) => break,
+            }
+            // A frame the NIC could not send is lost, as on the wire.
+            while let Some(f) = mtoskrnl_sv_net::output(net) {
+                let _ = msg::write(c, KERNEL, data, 0, &f);
+            }
+        }
+    }
+    let _ = msg::clunk(c, KERNEL, data);
+}
+
+// `dca632aabbcc`.
+fn mac(b: &[u8]) -> Option<[u8; 6]> {
+    let s = core::str::from_utf8(b).ok()?.trim();
+    if s.len() != 12 {
+        return None;
+    }
+    let mut m = [0u8; 6];
+    for (i, x) in m.iter_mut().enumerate() {
+        *x = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(m)
 }
 
 fn drv_log(name: &str, text: &str) {

@@ -9,6 +9,8 @@ members = [
     "sys/test",
     "usr/hid/kbd",
     "usr/hid/mou",
+    "usr/net/genet",
+    "usr/net/vnet",
     "usr/st/sd",
     "usr/test",
 ]

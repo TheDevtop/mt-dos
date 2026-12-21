@@ -1,0 +1,6 @@
+# Network interfaces, one setting per line, which sm.exe writes to
+# \net\ipifc as it is:
+#   add <interface> <address>/<prefix> [<gateway>]
+# The interface is the \srv\ name its driver posts (ether0, ...). This one
+# is QEMU's user networking; change it for your own network.
+add ether0 10.0.2.15/24 10.0.2.2

@@ -17,6 +17,7 @@ fn dev(path: &str) -> DtDevice {
         compatible: vec!["arm,pl011".into(), "arm,primecell".into()],
         reg: vec![(0x900_0000, 0x1000)],
         interrupts: vec![DtIrq { intid: 33, flags: 4 }, DtIrq { intid: 27, flags: 0x3 }],
+        mac: path.contains("eth").then_some([0xdc, 0xa6, 0x32, 0, 0x01, 0xff]),
     }
 }
 
@@ -46,12 +47,14 @@ fn names(b: &[u8]) -> Vec<String> {
 fn serves_devices() {
     let mut d = Dt::new();
     // The root and a repeated name are left out.
-    d.set(&[dev("/"), dev("/soc/serial@7e201000"), dev("/soc/serial@7e201000"), dev("/pl011@9000000")]);
-    assert_eq!(names(&read(&mut d, &[]).unwrap()), ["soc.serial@7e201000", "pl011@9000000"]);
+    d.set(&[dev("/"), dev("/soc/serial@7e201000"), dev("/soc/serial@7e201000"), dev("/pl011@9000000"), dev("/scb/ethernet@7d580000")]);
+    assert_eq!(names(&read(&mut d, &[]).unwrap()), ["soc.serial@7e201000", "pl011@9000000", "scb.ethernet@7d580000"]);
+    assert_eq!(read(&mut d, &["scb.ethernet@7d580000", "mac"]).unwrap(), b"dca6320001ff\n");
     assert_eq!(names(&read(&mut d, &["pl011@9000000"]).unwrap()), FILES);
     assert_eq!(read(&mut d, &["pl011@9000000", "compatible"]).unwrap(), b"arm,pl011\narm,primecell\n");
     assert_eq!(read(&mut d, &["pl011@9000000", "reg"]).unwrap(), b"0x9000000 0x1000\n");
     assert_eq!(read(&mut d, &["pl011@9000000", "interrupts"]).unwrap(), b"33 level-high\n27 0x3\n");
+    assert_eq!(read(&mut d, &["pl011@9000000", "mac"]).unwrap(), b"");
     assert_eq!(read(&mut d, &["pl011@9000000", "reg", "x"]), Err(MTOS_ERR_NOT_FOUND));
     assert_eq!(read(&mut d, &["nope"]), Err(MTOS_ERR_NOT_FOUND));
 

@@ -3,9 +3,9 @@
 //! The session manager, C:\MTOS\Programs\sm.exe, the first process
 //! (mtos-design.md §11.1): binds \cfg\, \drv\ and \bin\, loads the
 //! drivers in \cfg\drivers.toml that the boot has not (Ring 3 ones in a
-//! clean namespace, waiting for them to post their \srv\ name), mounts
-//! what \cfg\mounts lists, then runs cmd.exe and exits with its exit
-//! code. A bad entry is logged and skipped: the shell still comes up.
+//! clean namespace, waiting for them to post their \srv\ name), writes
+//! \cfg\net's lines to \net\ipifc, mounts what \cfg\mounts lists, then
+//! runs cmd.exe and exits with its exit code. A bad entry is logged and skipped: the shell still comes up.
 
 #![no_std]
 #![no_main]
@@ -23,7 +23,7 @@ use base_abi::{
     MTOS_NS_CLEAN, MTOS_NS_COPY,
 };
 use base_proto::Stat;
-use sdk_std::{OREAD, Process, eprintln, println};
+use sdk_std::{OREAD, OWRITE, Process, eprintln, println};
 use sdk_toml::{Table, Value};
 
 sdk_std::exe!(main);
@@ -31,6 +31,8 @@ sdk_std::exe!(main);
 const CMD: &str = "C:\\MTOS\\Programs\\cmd.exe";
 const DRIVERS: &str = "\\cfg\\drivers.toml";
 const MOUNTS: &str = "\\cfg\\mounts";
+const NET: &str = "\\cfg\\net";
+const IPIFC: &str = "\\net\\ipifc";
 const DT: &str = "\\dev\\dt";
 // How long a Ring 3 driver has to post its \srv\ name, in 10 ms waits.
 const POST_WAITS: u32 = 500;
@@ -66,6 +68,10 @@ fn main() -> i32 {
             Vec::new()
         }
     };
+    match read(NET) {
+        Ok(s) => net(&s),
+        Err(e) => eprintln!("sm: {e}"),
+    }
     match read(MOUNTS) {
         Ok(s) => mounts(&s),
         Err(e) => eprintln!("sm: {e}"),
@@ -221,9 +227,26 @@ fn dt_args(compat: &str) -> Result<Vec<String>, String> {
         for l in read(&format!("{dir}\\interrupts"))?.lines() {
             args.push(format!("irq={}", l.split(' ').next().unwrap_or("")));
         }
+        let mac = read(&format!("{dir}\\mac"))?;
+        if !mac.trim().is_empty() {
+            args.push(format!("mac={}", mac.trim()));
+        }
         return Ok(args);
     }
     Err(format!("no {compat} in {DT}"))
+}
+
+// Lines of interface settings, each written to \net\ipifc as it is.
+fn net(src: &str) {
+    for (n, line) in src.lines().enumerate() {
+        let l = line.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        if let Err(e) = sdk_std::open(IPIFC, OWRITE).and_then(|f| f.write_all(0, l.as_bytes())) {
+            eprintln!("sm: {NET}:{}: error {e}", n + 1);
+        }
+    }
 }
 
 // Lines of <drive_or_prefix> <srv_name> <mode> [attach_args].

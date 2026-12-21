@@ -52,7 +52,7 @@ Core design principles:
   Programs\                    # sm.exe, cmd.exe, core utilities (util-*.exe)
   Library\                     # mtos.dll and base shared *.dlls
   Drivers\                     # sys-*.sys and udrv-*.exe
-  Config\                      # Default/base drivers.toml, mounts, net.toml
+  Config\                      # Default/base drivers.toml, mounts, net (net.toml in M3)
 
 \Programs\                     # Installed third-party apps (one folder per app)
   <AppName>\
@@ -80,7 +80,7 @@ Core design principles:
 | `\MTOS\Programs\` | Immutable (OS-managed) | `mtoskrnl-ex`, `sm.exe`, `cmd.exe` | Holds `sm.exe`, `cmd.exe`, and bundled `util-*.exe` tools. Bound into `\bin\`. |
 | `\MTOS\Library\` | Immutable (OS-managed) | `mtoskrnl-mm`, `mtdll-ldr` | Holds `mtos.dll` (cached by kernel Phase 1) and base shared `*.dll`s. Bound into `\lib\`. |
 | `\MTOS\Drivers\` | Immutable (OS-managed) | `sm.exe`, `mtoskrnl-drv` | Holds base `sys-*.sys` (e.g., `sys-ps2kbd.sys`) and `udrv-*.exe`. Bound into `\drv\`. |
-| `\MTOS\Config\` | Immutable (OS-managed) | `sm.exe` | Default `drivers.toml`, `mounts`, and `net.toml`. Bound into `\cfg\`. |
+| `\MTOS\Config\` | Immutable (OS-managed) | `sm.exe` | Default `drivers.toml`, `mounts` and `net` (`net.toml` in M3). Bound into `\cfg\`. |
 | `\Programs\` | User/installer writable | User, installers | Self-contained third-party applications under `\Programs\<AppName>\`. Never union-bound globally. |
 | `\ProgramData\` | Mutable (system-wide) | `sm.exe`, admin tools | Flat override mirrors of `\MTOS\{Config,Drivers,Library}\`. |
 | `\Home\` | Mutable (user) | User, apps | Single-user personal data root (`Documents\`, `Music\`). |

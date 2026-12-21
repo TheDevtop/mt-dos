@@ -4,7 +4,8 @@
 //! driver in its arguments, the device's registers and DMA memory as safe
 //! types (MTOS_CAP_HW_ACCESS, 32A: no IOMMU fences the DMA off), and the
 //! loop that serves a base-proto Server through a pipe posted in \srv\
-//! (15A), and for class drivers the devices of \srv\usb0. A driver is an
+//! (15A); for class drivers the devices of \srv\usb0, and for NICs the
+//! \srv\ether<n> files the kernel attaches to \net\. A driver is an
 //! ordinary exe!, #![forbid(unsafe_code)].
 
 #![no_std]
@@ -14,6 +15,7 @@
 
 extern crate alloc;
 
+pub mod ether;
 mod hw;
 pub mod usb;
 

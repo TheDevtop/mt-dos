@@ -1,7 +1,10 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! \net\: TCP/IP as files, after Plan 9 (24A).
-//!   arp, iproute, ipifc   read-only tables
+//!   arp, iproute          read-only tables
+//!   ipifc                 read: the interfaces; write: `add ether0
+//!                         10.0.2.15/24 [10.0.2.2]`, kept by name until
+//!                         that NIC attaches
 //!   cs                    write `tcp!127.0.0.1!80`, read `\net\tcp\clone 127.0.0.1!80`
 //!   tcp\clone, udp\clone  opening one makes a conversation, at its ctl
 //!   tcp\<n>\ctl           read: n; write: `connect a!p`, `announce *!p`, `hangup`
@@ -11,6 +14,10 @@
 //!   tcp\<n>\{local,remote,status}
 //! A conversation lives while a fid is on it. An announced udp
 //! conversation only receives: writing needs connect.
+//!
+//! A NIC driver serves \srv\ether<n> (data: one frame per read or
+//! write; addr: its MAC in hex); mtoskrnl-ex attaches it here and moves
+//! its frames through input and output.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -33,9 +40,7 @@ use base_abi::{
 use base_proto::{PROTO_VERSION, QID_DIR, QID_FILE, Qid, ReqCtx, STAT_READ, STAT_WRITE, Server, Stat, WalkResult, dir_read};
 use mtoskrnl_msg::{Endpoint, Served};
 
-pub use engine::{NetEngine, Proto, Sock, SmoltcpEngine};
-
-use engine::{LOOPBACK, MTU, PREFIX};
+pub use engine::{ETHER_MTU, Ifc, NetEngine, Proto, Sock, SmoltcpEngine};
 
 // Conversations per protocol.
 const CONV_MAX: u32 = 1024;
@@ -122,7 +127,9 @@ impl Node {
             Node::Part(_, _, x) => String::from(name(&PARTS, x)),
         };
         let mode = match self {
-            Node::Top(Top::Cs) | Node::Clone(_) | Node::Part(_, _, Part::Ctl | Part::Data | Part::Listen) => STAT_READ | STAT_WRITE,
+            Node::Top(Top::Cs | Top::Ipifc) | Node::Clone(_) | Node::Part(_, _, Part::Ctl | Part::Data | Part::Listen) => {
+                STAT_READ | STAT_WRITE
+            }
             _ => STAT_READ,
         };
         let mut s = Stat::new(self.qid(), mode, 0, 0);
@@ -177,6 +184,23 @@ struct Fid {
     cs: String,
 }
 
+// An interface by name: its net once its NIC is attached (net 0 is
+// loopback, lo), and the address ipifc gave it.
+struct Iface {
+    name: String,
+    net: Option<usize>,
+    addr: Option<(Ipv4Addr, u8, Option<Ipv4Addr>)>,
+}
+
+/// `10.0.2.15/24 [10.0.2.2]`.
+fn parse_ifc(addr: &str, gw: Option<&str>) -> Result<(Ipv4Addr, u8, Option<Ipv4Addr>), MtStatus> {
+    let (ip, prefix) = addr.split_once('/').ok_or(MTOS_ERR_INVALID_ARG)?;
+    let ip = ip.parse().map_err(|_| MTOS_ERR_INVALID_ARG)?;
+    let prefix = prefix.parse().ok().filter(|&p| p <= 32).ok_or(MTOS_ERR_INVALID_ARG)?;
+    let gw = gw.map(|g| g.parse().map_err(|_| MTOS_ERR_INVALID_ARG)).transpose()?;
+    Ok((ip, prefix, gw))
+}
+
 struct Conv {
     sock: Sock,
     // Fids on the conversation: it ends when none are left.
@@ -188,6 +212,7 @@ pub struct Net<E> {
     e: Option<E>,
     convs: BTreeMap<(Proto, u32), Conv>,
     fids: BTreeMap<u32, Fid>,
+    ifcs: Vec<Iface>,
 }
 
 static NET: Served<Net<SmoltcpEngine>> = Served::new(Net::new(mtoskrnl_ke_ts::now));
@@ -205,9 +230,82 @@ pub fn tick() {
     });
 }
 
+/// A NIC, \srv\<name>, with hardware address mac: the net its frames
+/// go through input and output.
+pub fn attach(name: &str, mac: [u8; 6]) -> Result<usize, MtStatus> {
+    NET.with(|n| n.nic(name, mac))
+}
+
+/// A frame that came in on net.
+pub fn input(net: usize, frame: &[u8]) {
+    NET.with(|n| {
+        n.engine().input(net, frame);
+        n.engine();
+    });
+}
+
+/// The next frame net is to send.
+pub fn output(net: usize) -> Option<Vec<u8>> {
+    NET.with(|n| n.engine().output(net))
+}
+
 impl<E: NetEngine> Net<E> {
     pub const fn new(clock: fn() -> u64) -> Net<E> {
-        Net { clock, e: None, convs: BTreeMap::new(), fids: BTreeMap::new() }
+        Net { clock, e: None, convs: BTreeMap::new(), fids: BTreeMap::new(), ifcs: Vec::new() }
+    }
+
+    // The interface called name, made if new.
+    fn iface(&mut self, name: &str) -> usize {
+        if let Some(i) = self.ifcs.iter().position(|f| f.name == name) {
+            return i;
+        }
+        self.ifcs.push(Iface { name: String::from(name), net: None, addr: None });
+        self.ifcs.len() - 1
+    }
+
+    pub fn nic(&mut self, name: &str, mac: [u8; 6]) -> Result<usize, MtStatus> {
+        let net = self.engine().attach(mac);
+        let i = self.iface(name);
+        self.ifcs[i].net = Some(net);
+        if let Some((ip, prefix, gw)) = self.ifcs[i].addr {
+            self.engine().add(net, ip, prefix, gw)?;
+        }
+        Ok(net)
+    }
+
+    // An ipifc message: add <ifc> <ip>/<prefix> [<gw>].
+    fn ipifc(&mut self, data: &[u8]) -> Result<(), MtStatus> {
+        let cmd = core::str::from_utf8(data).map_err(|_| MTOS_ERR_INVALID_ARG)?;
+        let w: Vec<&str> = cmd.split_whitespace().collect();
+        let (["add", name, addr] | ["add", name, addr, _]) = w[..] else {
+            return Err(MTOS_ERR_INVALID_ARG);
+        };
+        let (ip, prefix, gw) = parse_ifc(addr, w.get(3).copied())?;
+        if name == "lo" {
+            return Err(MTOS_ERR_ACCESS);
+        }
+        let i = self.iface(name);
+        self.ifcs[i].addr = Some((ip, prefix, gw));
+        if let Some(net) = self.ifcs[i].net {
+            self.engine().add(net, ip, prefix, gw)?;
+        }
+        Ok(())
+    }
+
+    // (net, name, settings) of every attached interface, lo first.
+    fn nets(&mut self) -> Vec<(usize, String, Ifc)> {
+        let mut v = Vec::new();
+        let names: Vec<(usize, String)> = self.ifcs.iter().filter_map(|f| Some((f.net?, f.name.clone()))).collect();
+        let e = self.engine();
+        if let Some(i) = e.ifc(0) {
+            v.push((0, String::from("lo"), i));
+        }
+        for (net, name) in names {
+            if let Some(i) = e.ifc(net) {
+                v.push((net, name, i));
+            }
+        }
+        v
     }
 
     // The engine, made on first use and brought up to now.
@@ -361,10 +459,26 @@ impl<E: NetEngine> Server for Net<E> {
             Node::Clone(_) => return Err(MTOS_ERR_INVALID_ARG),
             Node::Top(Top::Arp) => String::new(),
             Node::Top(Top::Cs) => self.fid(fid)?.cs.clone(),
-            Node::Top(Top::Ipifc) => format!("0 lo {LOOPBACK}/{PREFIX} mtu {MTU}\n"),
+            Node::Top(Top::Ipifc) => {
+                let mut s = String::new();
+                for (net, name, i) in self.nets() {
+                    let (ip, prefix) = i.addr.unwrap_or((Ipv4Addr::UNSPECIFIED, 0));
+                    s += &format!("{net} {name} {ip}/{prefix} mtu {}\n", i.mtu);
+                }
+                s
+            }
             Node::Top(Top::Iproute) => {
-                let net = Ipv4Addr::from(u32::from(LOOPBACK) & (u32::MAX << (32 - PREFIX)));
-                format!("{net}/{PREFIX} lo\n")
+                let mut s = String::new();
+                for (_, name, i) in self.nets() {
+                    if let Some((ip, prefix)) = i.addr {
+                        let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
+                        s += &format!("{}/{prefix} {name}\n", Ipv4Addr::from(u32::from(ip) & mask));
+                    }
+                    if let Some(g) = i.gw {
+                        s += &format!("0.0.0.0/0 {name} {g}\n");
+                    }
+                }
+                s
             }
             Node::Part(_, n, Part::Ctl) => format!("{n}"),
             Node::Part(_, _, Part::Listen) => return Err(MTOS_ERR_INVALID_ARG),
@@ -383,6 +497,10 @@ impl<E: NetEngine> Server for Net<E> {
     }
     fn write(&mut self, _: ReqCtx, fid: u32, _: u64, data: &[u8]) -> Result<usize, MtStatus> {
         match self.fid(fid)?.node {
+            Node::Top(Top::Ipifc) => {
+                self.ipifc(data)?;
+                Ok(data.len())
+            }
             Node::Top(Top::Cs) => {
                 let q = core::str::from_utf8(data).map_err(|_| MTOS_ERR_INVALID_ARG)?;
                 let a = lookup(q)?;

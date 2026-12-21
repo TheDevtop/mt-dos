@@ -140,6 +140,7 @@ const DAG: &[(&str, &[&str])] = &[
     ("usr-cmd", &["sdk-std", "base-abi", "base-proto"]),
     ("usr-a", &["sdk-std", "base-abi"]),
     ("usr-b", &["sdk-std", "base-abi"]),
+    ("usr-dial", &["sdk-std"]),
     ("usr-ldrtest", &["base-abi"]),
     ("usr-stdtest", &["sdk-std", "base-abi"]),
 ];
@@ -170,11 +171,14 @@ const FORBID: &[&str] = &[
     "usr-cmd",
     "usr-a",
     "usr-b",
+    "usr-dial",
     "usr-stdtest",
+    "udrv-genet",
     "udrv-kbd",
     "udrv-mou",
     "udrv-sd",
     "udrv-test",
+    "udrv-vnet",
 ];
 
 const MPL: &str = "This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.";
