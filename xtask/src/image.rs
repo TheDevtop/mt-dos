@@ -196,7 +196,7 @@ pub const AMD64: Arch = Arch {
         ("sys-xhci", 0),
         ("sys-usbstor", 0),
     ],
-    on_disk: &["sys-ps2kbd"],
+    on_disk: &["sys-ps2kbd", "sys-fat"],
 };
 
 // C:\ from a USB disk, as on the Pi; sys-test.sys for the checks.
@@ -211,7 +211,7 @@ pub const AARCH64: Arch = Arch {
         ("sys-fat", MTDB_FLAG_BOOT_CRITICAL),
         ("sys-test", 0),
     ],
-    on_disk: &[],
+    on_disk: &["sys-fat"],
 };
 
 /// The file cargo leaves for driver package p.
@@ -221,7 +221,7 @@ pub fn driver_lib(p: &str) -> String {
 
 /// The Ring 3 drivers in C:\MTOS\Drivers\, on both: (package, binary),
 /// installed as <binary>.exe.
-pub const UDRVS: [(&str, &str); 1] = [("udrv-test", "udrv-test")];
+pub const UDRVS: [(&str, &str); 2] = [("udrv-sd", "udrv-sd"), ("udrv-test", "udrv-test")];
 
 /// Builds everything for arch and returns the disk image path.
 pub fn build(root: &Path, arch: &Arch) -> Result<PathBuf, String> {
@@ -323,7 +323,7 @@ const README: &str = "Welcome to MTOS.\n";
 const KEYS: &str = "sendkey h\nsendkey i\nsendkey ret\n";
 
 // What the boot must print, in order, up to sm.exe.
-const EXPECT: [&str; 37] = [
+const EXPECT: [&str; 39] = [
     "MTOS boot ok",
     "mtoskrnl ok",
     "hal: gdt idt ok",
@@ -361,6 +361,8 @@ const EXPECT: [&str; 37] = [
     "sys-virtio-blk: blk0: ",
     "boot: C:\\ mounted",
     "sm: ps2kbd: loaded",
+    "udrv-sd: sd0: 8388608 sectors",
+    "sm: fat_sd: loaded",
 ];
 
 // What the aarch64 boot must print, in order, up to sm.exe: its checks,
@@ -402,7 +404,7 @@ const EXPECT_AARCH64: [&str; 31] = [
 // Then sm.exe and cmd.exe, on both: each line to wait for, and what to
 // type at the console UART once it comes. Nothing expected may be in what was typed, as
 // \dev\cons echoes it.
-const SESSION: [(&str, &str); 20] = [
+const SESSION: [(&str, &str); 18] = [
     ("sm: starting C:\\MTOS\\Programs\\cmd.exe", "dir C:\\\n"),
     ("<DIR> EFI", ""),
     ("<DIR> MTOS", ""),
@@ -421,9 +423,19 @@ const SESSION: [(&str, &str); 20] = [
     ("C:\\MTOS", "type \\utest\\status\n"),
     ("dma ok", ""),
     ("ram refused", ""),
-    ("mmio ok", "exit\n"),
+];
+
+// The amd64 session goes on to D:\, the SD card in QEMU's sdhci-pci.
+const SESSION_AMD64: [(&str, &str); 5] = [
+    ("mmio ok", "dir D:\\\n"),
+    ("README.TXT", "type D:\\README.TXT\n"),
+    ("Welcome to MTOS.", "dir \\vol\\\n"),
+    ("         0 D", "exit\n"),
     ("boot: C:\\MTOS\\Programs\\sm.exe exited 0", ""),
 ];
+
+const SESSION_AARCH64: [(&str, &str); 2] =
+    [("mmio ok", "exit\n"), ("boot: C:\\MTOS\\Programs\\sm.exe exited 0", "")];
 
 // Builds the image and returns QEMU/OVMF set to boot it, COM1 on stdio.
 fn qemu(root: &Path) -> Result<Command, String> {
@@ -435,6 +447,14 @@ fn qemu(root: &Path) -> Result<Command, String> {
     // The USB stick of xhci_ok and usbstor_ok: a copy of the disk.
     let stick = root.join("target/mtos-amd64/stick.img");
     fs::copy(&disk, &stick).map_err(|e| format!("{}: {e}", stick.display()))?;
+    // D:\: another copy, on an SDHC card, which QEMU wants a power of two.
+    let sd = root.join("target/mtos-amd64/sd.img");
+    fs::copy(&disk, &sd).map_err(|e| format!("{}: {e}", sd.display()))?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&sd)
+        .and_then(|f| f.set_len(4 << 30))
+        .map_err(|e| format!("{}: {e}", sd.display()))?;
     let mut c = Command::new("qemu-system-x86_64");
     c.args(["-machine", "q35", "-cpu", "max", "-m", "256M", "-smp", "1"])
         .args(["-nodefaults", "-device", "VGA", "-serial", "stdio", "-no-reboot"])
@@ -449,7 +469,11 @@ fn qemu(root: &Path) -> Result<Command, String> {
         .args(["-device", "usb-mouse,bus=xhci.0,port=1.1"])
         .arg("-drive")
         .arg(format!("if=none,id=stick,format=raw,file={}", stick.display()))
-        .args(["-device", "usb-storage,bus=xhci.0,port=2,drive=stick"]);
+        .args(["-device", "usb-storage,bus=xhci.0,port=2,drive=stick"])
+        .args(["-device", "sdhci-pci"])
+        .arg("-drive")
+        .arg(format!("if=none,id=sd,format=raw,file={}", sd.display()))
+        .args(["-device", "sd-card,drive=sd"]);
     Ok(c)
 }
 
@@ -512,8 +536,8 @@ pub fn test_qemu(root: &Path, aarch64: bool) -> Result<(), String> {
 
     let deadline = Instant::now() + Duration::from_secs(60);
     let steps: Vec<(&str, &str)> = match aarch64 {
-        true => EXPECT_AARCH64.iter().map(|e| (*e, "")).chain(SESSION).collect(),
-        false => EXPECT.iter().map(|e| (*e, "")).chain(SESSION).collect(),
+        true => EXPECT_AARCH64.iter().map(|e| (*e, "")).chain(SESSION).chain(SESSION_AARCH64).collect(),
+        false => EXPECT.iter().map(|e| (*e, "")).chain(SESSION).chain(SESSION_AMD64).collect(),
     };
     let mut next = 0;
     let mut err = None;

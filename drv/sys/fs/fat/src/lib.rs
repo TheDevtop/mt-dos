@@ -1,7 +1,7 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! sys-fat.sys: a FAT32 file system on \srv\blk0, published as \srv\fat0.
-//! cfg: blk=<srv name>;part=auto|<n>. The volume is found at the first
+//! cfg: blk=<srv name>;srv=<name>;part=auto|<n>. The volume is found at the first
 //! attach: a driver's own requests get no replies until its entry returns.
 //! Names match without regard to ASCII case; new names keep theirs in a
 //! long name. No rename yet: wstat is unsupported.
@@ -189,17 +189,18 @@ impl Driver for Fat {
 
     fn init(host: Host, cfg: &[u8]) -> Result<Fat, MtStatus> {
         let cfg = core::str::from_utf8(cfg).map_err(|_| MTOS_ERR_INVALID_ARG)?;
-        let (mut blk, mut part) = ("blk0", None);
+        let (mut blk, mut srv, mut part) = ("blk0", "fat0", None);
         for kv in cfg.split(';').filter(|s| !s.is_empty()) {
             match kv.split_once('=') {
                 Some(("blk", v)) => blk = v,
+                Some(("srv", v)) => srv = v,
                 Some(("part", "auto")) => part = None,
                 Some(("part", v)) => part = Some(v.parse::<usize>().ok().filter(|&n| n > 0).ok_or(MTOS_ERR_INVALID_ARG)?),
                 _ => return Err(MTOS_ERR_INVALID_ARG),
             }
         }
         let blk = host.open(blk)?;
-        host.publish("fat0")?;
+        host.publish(srv)?;
         Ok(Fat { host, blk, part, vol: None, fids: BTreeMap::new() })
     }
 }

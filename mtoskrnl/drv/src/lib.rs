@@ -29,8 +29,8 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use base_abi::{
-    MTOS_ERR_ABI_MISMATCH, MTOS_ERR_BAD_FORMAT, MTOS_ERR_BUSY, MTOS_ERR_CANCELLED, MTOS_ERR_EXISTS, MTOS_ERR_INVALID_ARG,
-    MTOS_ERR_NO_MEM, MTOS_ERR_NOT_FOUND, MTOS_ERR_UNLOADING, MTOS_ERR_UNSUPPORTED, MTOS_OK, MtStatus, MT_KIND_SYS,
+    MTOS_ERR_ABI_MISMATCH, MTOS_ERR_BAD_FORMAT, MTOS_ERR_BUSY, MTOS_ERR_CANCELLED, MTOS_ERR_INVALID_ARG, MTOS_ERR_NO_MEM,
+    MTOS_ERR_NOT_FOUND, MTOS_ERR_UNLOADING, MTOS_ERR_UNSUPPORTED, MTOS_OK, MtStatus, MT_KIND_SYS,
 };
 use base_kabi::{ByteSlice, DriverEntryFn, DriverVtable, KDRV_ABI_VERSION};
 use base_proto::{ClientId, DEFAULT_MSIZE, HEADER_LEN, MAX_MSIZE, Msg, NO_TAG, PROTO_VERSION, ReqCtx, TFLUSH, TVERSION, encode};
@@ -262,9 +262,6 @@ pub fn load(bytes: &[u8], cfg: &[u8], ports: &[u16]) -> Result<u32, MtStatus> {
     let len = (hi - lo) as usize + 2 * PAGE;
     let (d, slot) = {
         let mut r = REG.lock();
-        if r.drivers.values().any(|e| e.d.name == name) {
-            return Err(MTOS_ERR_EXISTS);
-        }
         let slot = find_slot(&r, len).ok_or(MTOS_ERR_NO_MEM)?;
         let id = r.next;
         r.next += 1;

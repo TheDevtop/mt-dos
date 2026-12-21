@@ -38,6 +38,34 @@ arch = "aarch64"
 srv = "blk0"
 boot = true
 
+# The Pi 4's microSD card, \srv\sd0, and its FAT32 volume, \srv\fat1,
+# which \cfg\mounts puts at D:\. On amd64 test-qemu's card is in QEMU's
+# sdhci-pci, at the address OVMF gives it (no device tree there).
+[driver.sd]
+path = "\\drv\\udrv-sd.exe"
+ring = "user"
+arch = "aarch64"
+hw = true
+match = { dt = "brcm,bcm2711-emmc2" }
+srv = "sd0"
+boot = false
+
+[driver.sd_test]
+path = "\\drv\\udrv-sd.exe"
+ring = "user"
+arch = "amd64"
+hw = true
+cfg = "reg=0x81013000,0x100"
+srv = "sd0"
+boot = false
+
+[driver.fat_sd]
+path = "\\drv\\sys-fat.sys"
+ring = "kernel"
+cfg = "blk=sd0;srv=fat1;part=auto"
+srv = "fat1"
+boot = false
+
 # test-qemu's Ring 3 driver (drv/usr/test), \srv\utest, mounted at \utest
 # by \cfg\mounts: it reads one register of a device it is given, the HPET
 # on amd64 (no device tree there, so cfg names it) and the PL011 on aarch64.

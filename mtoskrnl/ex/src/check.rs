@@ -558,7 +558,7 @@ fn drv_ok(boot: &Namespace, info: &BootInfo) -> Result<bool, MtStatus> {
     n.clunk(s)?;
     r?;
     let hello = read_file(&mut n, "\\tdrv\\hello")? == b"hello from a driver";
-    let stats = String::from_utf8(read_file(&mut n, "\\dev\\kdrv\\sys-test\\stats")?).map_err(|_| MTOS_ERR_BAD_FORMAT)?;
+    let stats = String::from_utf8(read_file(&mut n, &format!("\\dev\\kdrv\\sys-test.{id}\\stats"))?).map_err(|_| MTOS_ERR_BAD_FORMAT)?;
     let f: Vec<&str> = stats.split_whitespace().collect();
     // The mount's root fid open, its State block in pool.
     let held = f.len() == 7 && f[1] == "running" && f[3] == "1" && f[4] != "0";

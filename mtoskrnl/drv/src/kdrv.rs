@@ -3,7 +3,8 @@
 //! \dev\kdrv\, mounted there by mtoskrnl-ex:
 //!   ctl            reads `<id> <name> <state>` per driver; takes
 //!                  `unload <id>` and `unload <id> force`
-//!   <name>\stats   `<id> <state> <inflight> <fids> <pool> <mmio> <dma>`
+//!   <name>.<id>\stats
+//!                  `<id> <state> <inflight> <fids> <pool> <mmio> <dma>`
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -44,6 +45,11 @@ impl Node {
         let _ = s.set_name(name);
         s
     }
+}
+
+// A driver may be loaded more than once: its id tells them apart.
+fn dir(d: &Driver) -> String {
+    format!("{}.{}", d.name, d.id)
 }
 
 fn driver(id: u32) -> Result<Arc<Driver>, MtStatus> {
@@ -98,7 +104,7 @@ impl Server for &Kdrv {
         for n in wnames {
             let next = match at {
                 Node::Root if *n == "ctl" => Some(Node::Ctl),
-                Node::Root => drivers().into_iter().find(|d| d.name == *n).map(|d| Node::Dir(d.id)),
+                Node::Root => drivers().into_iter().find(|d| dir(d) == *n).map(|d| Node::Dir(d.id)),
                 Node::Dir(id) if *n == "stats" => Some(Node::Stats(id)),
                 _ => None,
             };
@@ -128,7 +134,7 @@ impl Server for &Kdrv {
         let s = match self.fid(fid)? {
             Node::Root => {
                 let mut v = Vec::from([Node::Ctl.stat("ctl")]);
-                v.extend(drivers().iter().map(|d| Node::Dir(d.id).stat(&d.name)));
+                v.extend(drivers().iter().map(|d| Node::Dir(d.id).stat(&dir(d))));
                 return dir_read(&v, offset, out);
             }
             Node::Dir(id) => return dir_read(&[Node::Stats(id).stat("stats")], offset, out),
@@ -161,7 +167,7 @@ impl Server for &Kdrv {
         *out = match self.fid(fid)? {
             Node::Root => Node::Root.stat(""),
             Node::Ctl => Node::Ctl.stat("ctl"),
-            Node::Dir(id) => Node::Dir(id).stat(&driver(id)?.name),
+            Node::Dir(id) => Node::Dir(id).stat(&dir(&*driver(id)?)),
             Node::Stats(id) => Node::Stats(id).stat("stats"),
         };
         Ok(())

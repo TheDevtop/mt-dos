@@ -3,5 +3,8 @@
 # mode is replace, before or after. For example:
 # D:\ fat1 replace part=1
 
+# The microSD card, from udrv-sd.exe and a second sys-fat.sys.
+D:\ fat1 replace
+
 # test-qemu: udrv-test.exe, started by sm.exe from drivers.toml.
 \utest utest replace
