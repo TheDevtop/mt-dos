@@ -19,8 +19,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use base_abi::{
-    MTOS_BIND_AFTER, MTOS_BIND_BEFORE, MTOS_BIND_CREATE, MTOS_BIND_REPLACE, MTOS_CAP_ALL, MTOS_CAP_HW_ACCESS, MTOS_NS_CLEAN,
-    MTOS_NS_COPY,
+    MTOS_BIND_AFTER, MTOS_BIND_BEFORE, MTOS_BIND_CREATE, MTOS_BIND_REPLACE, MTOS_CAP_ALL, MTOS_CAP_HW_ACCESS, MTOS_CAP_MOUNT,
+    MTOS_NS_CLEAN, MTOS_NS_COPY,
 };
 use base_proto::Stat;
 use sdk_std::{OREAD, Process, eprintln, println};
@@ -153,9 +153,11 @@ fn driver(t: &Table) -> Result<Option<Loaded>, String> {
     Ok(Some(Loaded::Kernel(id)))
 }
 
-// Starts Ring 3 driver t in a clean namespace (16A) with only the
-// capability it asks for (hw = true: MTOS_CAP_HW_ACCESS), its \srv\ name,
-// device and cfg as arguments, and waits for it to post that name.
+// Starts Ring 3 driver t in a clean namespace (16A), which holds only
+// \srv\, with only the capabilities it asks for (hw = true:
+// MTOS_CAP_HW_ACCESS; mount = true: MTOS_CAP_MOUNT, to use other servers),
+// its \srv\ name, device and cfg as arguments, and waits for it to post
+// that name.
 fn user(t: &Table, path: &str, cfg: &str) -> Result<Process, String> {
     let srv = t.get("srv").and_then(Value::as_str).ok_or("no srv")?;
     let mut args = vec![String::from(path), format!("srv={srv}")];
@@ -163,7 +165,13 @@ fn user(t: &Table, path: &str, cfg: &str) -> Result<Process, String> {
         args.extend(dt_args(compat)?);
     }
     args.extend(cfg.split_whitespace().map(String::from));
-    let caps = if t.get("hw").and_then(Value::as_bool) == Some(true) { MTOS_CAP_HW_ACCESS } else { 0 };
+    let mut caps = 0;
+    if t.get("hw").and_then(Value::as_bool) == Some(true) {
+        caps |= MTOS_CAP_HW_ACCESS;
+    }
+    if t.get("mount").and_then(Value::as_bool) == Some(true) {
+        caps |= MTOS_CAP_MOUNT;
+    }
     let f = sdk_std::open(path, OREAD).map_err(|e| format!("{path}: error {e}"))?;
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     let stdio = [sdk_std::stdin(), sdk_std::stdout(), sdk_std::stderr()];

@@ -15,6 +15,7 @@ use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use base_abi::{
     MTOS_BIND_AFTER, MTOS_BIND_BEFORE, MTOS_BIND_CREATE, MTOS_BIND_REPLACE, MTOS_ERR_ACCESS, MTOS_ERR_BAD_FORMAT,
@@ -28,6 +29,15 @@ use mtoskrnl_msg::{self as msg, ChannelId, KERNEL};
 pub use path::{Path, fold, parse};
 
 pub const SEP: char = '\\';
+
+// \srv\, which every clean namespace starts with, as Plan 9's #s stays
+// reachable after a clean rfork: 0 until mtoskrnl-ex sets it.
+static SRV: AtomicU64 = AtomicU64::new(0);
+
+/// The channel MTOS_NS_CLEAN namespaces have mounted at \srv.
+pub fn set_srv(c: ChannelId) {
+    SRV.store(c.0, Ordering::Release);
+}
 pub const FID_MAX: usize = 4096;
 
 pub type MtFid = u32;
@@ -236,8 +246,8 @@ impl Namespace {
     }
 
     /// The namespace for a child process: the same table (MTOS_NS_SHARE), a
-    /// copy with cloned root fids (MTOS_NS_COPY) or none (MTOS_NS_CLEAN). The
-    /// child starts with this cwd and no fids.
+    /// copy with cloned root fids (MTOS_NS_COPY) or one holding only \srv
+    /// (MTOS_NS_CLEAN). The child starts with this cwd and no fids.
     pub fn child(&self, client: ClientId, ns_flags: u32) -> Result<Namespace, MtStatus> {
         let mounts = match ns_flags {
             MTOS_NS_SHARE => self.mounts.clone(),
@@ -247,7 +257,16 @@ impl Namespace {
         };
         let io = ProcessIoState { cwd: self.io.cwd.clone(), drive_cwds: self.io.drive_cwds.clone(), fids: FidTable::default() };
         register(client, &mounts);
-        Ok(Namespace { client, mounts, io })
+        let mut n = Namespace { client, mounts, io };
+        let srv = SRV.load(Ordering::Acquire);
+        if ns_flags == MTOS_NS_CLEAN
+            && srv != 0
+            && let Err(e) = n.mount(ChannelId(srv), "\\srv", MTOS_BIND_REPLACE, b"")
+        {
+            n.close();
+            return Err(e);
+        }
+        Ok(n)
     }
 
     fn copy_table(&self) -> Result<MountTable, MtStatus> {

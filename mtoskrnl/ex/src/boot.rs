@@ -8,7 +8,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::Ordering;
 
 use base_abi::{MTOS_BIND_BEFORE, MTOS_BIND_CREATE, MTOS_BIND_REPLACE, MTOS_CAP_ALL, MTOS_ERR_BUSY, MTOS_ERR_NOT_FOUND, MTOS_ERR_UNSUPPORTED, MTOS_NS_COPY, MtStatus};
 use base_bootabi::{
@@ -101,6 +101,7 @@ fn servers() -> Result<Namespace, MtStatus> {
     let srv = msg::open_channel(mtoskrnl_sv_srv::endpoint())?;
     let pipe = msg::open_channel(mtoskrnl_sv_pipe::endpoint())?;
     syscall::SRV.store(srv.0, Ordering::Release);
+    mtoskrnl_ns::set_srv(srv);
     syscall::PIPE.store(pipe.0, Ordering::Release);
     let mut ns = Namespace::new(KERNEL);
     ns.mount(srv, "\\srv", MTOS_BIND_REPLACE, b"")?;
@@ -140,11 +141,7 @@ struct Publisher;
 impl mtoskrnl_drv::EndpointPublisher for Publisher {
     fn publish(&self, name: &str, chan: ChannelId) -> Result<(), MtStatus> {
         mtoskrnl_sv_srv::publish(name, chan)?;
-        if name == "kbd0" {
-            KBD.store(chan.0, Ordering::Release);
-            ts::spawn(kbd_feeder, 0)?;
-        }
-        Ok(())
+        keyboard(name, chan)
     }
     fn lookup(&self, name: &str) -> Option<ChannelId> {
         mtoskrnl_sv_srv::lookup(name)
@@ -173,12 +170,22 @@ impl mtoskrnl_drv::IrqRouter for Router {
 
 static ROUTER: Router = Router;
 
-static KBD: AtomicU64 = AtomicU64::new(0);
+/// A keyboard, \srv\kbd<n> from a driver or a Ring 3 post, is fed into
+/// \dev\cons.
+pub fn keyboard(name: &str, chan: ChannelId) -> Result<(), MtStatus> {
+    let n = name.strip_prefix("kbd").unwrap_or("");
+    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return Ok(());
+    }
+    ts::spawn(kbd_feeder, chan.0 as usize)?;
+    Ok(())
+}
 
-// \srv\kbd0 into \dev\cons, until the keyboard goes. Its driver publishes
-// from inside its entry, so the first attach may find it still loading.
-fn kbd_feeder(_: usize) {
-    let c = ChannelId(KBD.load(Ordering::Acquire));
+// A keyboard's data into \dev\cons, until the keyboard goes. A driver
+// publishes from inside its entry, so the first attach may find it still
+// loading.
+fn kbd_feeder(chan: usize) {
+    let c = ChannelId(chan as u64);
     let root = loop {
         match msg::attach(c, KERNEL, b"") {
             Ok((f, _)) => break f,

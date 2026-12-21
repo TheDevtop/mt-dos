@@ -13,7 +13,8 @@ safe Rust.
   stack-switch and EL0-entry stubs, the `HalCpuCore` impl.
 - `trap.rs`: the vector table, the overflow stack, `init`.
 - `gic.rs`: GICv2 registers through a mapping `mtoskrnl-hal` makes and
-  keeps; the virtual timer and counter.
+  keeps; the virtual timer and counter; IRQs masked while the IRQL and
+  `GICC_PMR` change together.
 - `user.rs`: the user copy routines, PAN, fault fixup.
 - `paging.rs`: translation-table reads and writes through the HHDM; TCR
   and TTBR0 at init.

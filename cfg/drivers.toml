@@ -38,6 +38,24 @@ arch = "aarch64"
 srv = "blk0"
 boot = true
 
+# USB keyboards and mice, HID class drivers over \srv\usb0, which they
+# mount (mount = true). The kernel feeds kbd1 into \dev\cons.
+[driver.usb_kbd]
+path = "\\drv\\udrv-kbd.exe"
+ring = "user"
+arch = "aarch64"
+mount = true
+srv = "kbd1"
+boot = false
+
+[driver.usb_mou]
+path = "\\drv\\udrv-mou.exe"
+ring = "user"
+arch = "aarch64"
+mount = true
+srv = "mou0"
+boot = false
+
 # The Pi 4's microSD card, \srv\sd0, and its FAT32 volume, \srv\fat1,
 # which \cfg\mounts puts at D:\. On amd64 test-qemu's card is in QEMU's
 # sdhci-pci, at the address OVMF gives it (no device tree there).

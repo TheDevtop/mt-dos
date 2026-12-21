@@ -171,6 +171,8 @@ const FORBID: &[&str] = &[
     "usr-a",
     "usr-b",
     "usr-stdtest",
+    "udrv-kbd",
+    "udrv-mou",
     "udrv-sd",
     "udrv-test",
 ];

@@ -175,7 +175,8 @@ pub fn post_srv(ns: &Namespace, name: &str, fid: MtFid) -> Result<(), MtStatus> 
         return Err(MTOS_ERR_INVALID_ARG);
     }
     let c = msg::open_channel(mtoskrnl_sv_pipe::post(f.sfid)?)?;
-    mtoskrnl_sv_srv::publish(name, c)
+    mtoskrnl_sv_srv::publish(name, c)?;
+    crate::boot::keyboard(name, c)
 }
 
 /// MtMount: mounts the channel fid names in \srv\ at dst.

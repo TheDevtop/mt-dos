@@ -1,0 +1,16 @@
+[package]
+name = "udrv-kbd"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "udrv-kbd"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+base-abi = { path = "../../../../base/abi" }
+base-proto = { path = "../../../../base/proto" }
+sdk-std = { path = "../../../../sdk/std" }
+sdk-udrv = { path = "../../../../sdk/udrv" }

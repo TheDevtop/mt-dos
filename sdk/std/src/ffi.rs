@@ -43,6 +43,7 @@ unsafe extern "C" {
     pub safe fn MtExitProcess(exit_code: i32) -> !;
     pub safe fn MtCloseHandle(handle: u64) -> MtStatus;
     pub fn MtQueryTime(out_mono_ns: *mut u64, out_unix_ns: *mut u64) -> MtStatus;
+    pub fn MtWaitAddress(addr: *const u32, expected: u32, flags: u32, timeout_ns: u64) -> MtStatus;
     pub fn MtGetRandom(out: MtMutBuf) -> MtStatus;
     pub fn MtLoadDriver(sys_fid: u32, cfg: MtBuf, ports: MtBuf, out_driver_id: *mut u32) -> MtStatus;
     pub safe fn MtUnloadDriver(driver_id: u32, flags: u32) -> MtStatus;

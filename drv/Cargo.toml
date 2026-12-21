@@ -7,6 +7,8 @@ members = [
     "sys/st/usbstor",
     "sys/st/vblk",
     "sys/test",
+    "usr/hid/kbd",
+    "usr/hid/mou",
     "usr/st/sd",
     "usr/test",
 ]

@@ -84,14 +84,20 @@ pub fn irql() -> Irql {
 
 /// Before init only the value is kept: interrupts are still off then.
 pub fn set_irql(l: Irql) {
+    // An interrupt between the store and the PMR write would find the new
+    // level with the GIC still at the old one: IRQs stay off across both.
+    let daif: u64;
+    // SAFETY: masks IRQs on this CPU; restored below.
+    unsafe { asm!("mrs {}, daif", "msr daifset, #2", out(reg) daif, options(nomem, nostack, preserves_flags)) };
     IRQL[cpu()].store(l as u8, Ordering::Relaxed);
-    if GICC.load(Ordering::Relaxed) == 0 {
-        return;
+    if GICC.load(Ordering::Relaxed) != 0 {
+        wr(&GICC, GICC_PMR, PMR[l as usize]);
+        // The read completes the write: an interrupt the GIC still signals
+        // after it reads back as spurious from GICC_IAR.
+        rd(&GICC, GICC_PMR);
     }
-    wr(&GICC, GICC_PMR, PMR[l as usize]);
-    // The read completes the write: an interrupt the GIC still signals
-    // after it reads back as spurious from GICC_IAR.
-    rd(&GICC, GICC_PMR);
+    // SAFETY: puts back the mask as it was.
+    unsafe { asm!("msr daif, {}", in(reg) daif, options(nomem, nostack, preserves_flags)) };
 }
 
 /// Distributor version register: a read through the mapping init made.

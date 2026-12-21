@@ -101,6 +101,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "udrv-kbd"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "sdk-std",
+ "sdk-udrv",
+]
+
+[[package]]
+name = "udrv-mou"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "sdk-std",
+ "sdk-udrv",
+]
+
+[[package]]
 name = "udrv-sd"
 version = "0.1.0"
 dependencies = [

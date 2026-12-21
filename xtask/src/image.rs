@@ -221,7 +221,8 @@ pub fn driver_lib(p: &str) -> String {
 
 /// The Ring 3 drivers in C:\MTOS\Drivers\, on both: (package, binary),
 /// installed as <binary>.exe.
-pub const UDRVS: [(&str, &str); 2] = [("udrv-sd", "udrv-sd"), ("udrv-test", "udrv-test")];
+pub const UDRVS: [(&str, &str); 4] =
+    [("udrv-kbd", "udrv-kbd"), ("udrv-mou", "udrv-mou"), ("udrv-sd", "udrv-sd"), ("udrv-test", "udrv-test")];
 
 /// Builds everything for arch and returns the disk image path.
 pub fn build(root: &Path, arch: &Arch) -> Result<PathBuf, String> {
@@ -319,8 +320,14 @@ const DIRS: [&str; 15] = [
 // C:\README.TXT; mtoskrnl-ex's checks read it back.
 const README: &str = "Welcome to MTOS.\n";
 
-// Typed into the PS/2 keyboard through QEMU's monitor.
-const KEYS: &str = "sendkey h\nsendkey i\nsendkey ret\n";
+// Typed through QEMU's monitor once a line comes: on amd64 into the PS/2
+// keyboard for the kernel's check, on aarch64 into the USB keyboard at
+// cmd.exe (dir \Vol\, Shift and all).
+const PS2_KEYS: (&str, &str) = ("kbd: ready", "sendkey h\nsendkey i\nsendkey ret\n");
+const USB_KEYS: (&str, &str) = (
+    "mmio ok",
+    "sendkey d\nsendkey i\nsendkey r\nsendkey spc\nsendkey backslash\nsendkey shift-v\nsendkey o\nsendkey l\nsendkey backslash\nsendkey ret\n",
+);
 
 // What the boot must print, in order, up to sm.exe.
 const EXPECT: [&str; 39] = [
@@ -366,8 +373,8 @@ const EXPECT: [&str; 39] = [
 ];
 
 // What the aarch64 boot must print, in order, up to sm.exe: its checks,
-// then C:\ from the USB disk.
-const EXPECT_AARCH64: [&str; 31] = [
+// C:\ from the USB disk, then the USB keyboard and mouse.
+const EXPECT_AARCH64: [&str; 33] = [
     "MTOS boot ok",
     "mtoskrnl ok",
     "hal: vectors ok",
@@ -399,6 +406,8 @@ const EXPECT_AARCH64: [&str; 31] = [
     "drv: load unload ok",
     "sys-usbstor: blk0: ",
     "boot: C:\\ mounted",
+    "udrv-kbd: kbd1: \\usb\\",
+    "udrv-mou: mou0: \\usb\\",
 ];
 
 // Then sm.exe and cmd.exe, on both: each line to wait for, and what to
@@ -434,8 +443,9 @@ const SESSION_AMD64: [(&str, &str); 5] = [
     ("boot: C:\\MTOS\\Programs\\sm.exe exited 0", ""),
 ];
 
-const SESSION_AARCH64: [(&str, &str); 2] =
-    [("mmio ok", "exit\n"), ("boot: C:\\MTOS\\Programs\\sm.exe exited 0", "")];
+// The aarch64 session goes on at the USB keyboard (USB_KEYS).
+const SESSION_AARCH64: [(&str, &str); 3] =
+    [("mmio ok", ""), ("         0 C", "exit\n"), ("boot: C:\\MTOS\\Programs\\sm.exe exited 0", "")];
 
 // Builds the image and returns QEMU/OVMF set to boot it, COM1 on stdio.
 fn qemu(root: &Path) -> Result<Command, String> {
@@ -503,7 +513,8 @@ fn qemu_aarch64(root: &Path) -> Result<Command, String> {
         .arg(format!("if=pflash,format=raw,file={}", vars.display()))
         .arg("-drive")
         .arg(format!("if=none,id=disk,format=raw,file={}", disk.display()))
-        .args(["-device", "qemu-xhci,id=xhci", "-device", "usb-storage,bus=xhci.0,drive=disk"]);
+        .args(["-device", "qemu-xhci,id=xhci", "-device", "usb-storage,bus=xhci.0,drive=disk"])
+        .args(["-device", "usb-kbd,bus=xhci.0", "-device", "usb-mouse,bus=xhci.0"]);
     Ok(c)
 }
 
@@ -539,6 +550,7 @@ pub fn test_qemu(root: &Path, aarch64: bool) -> Result<(), String> {
         true => EXPECT_AARCH64.iter().map(|e| (*e, "")).chain(SESSION).chain(SESSION_AARCH64).collect(),
         false => EXPECT.iter().map(|e| (*e, "")).chain(SESSION).chain(SESSION_AMD64).collect(),
     };
+    let keys = if aarch64 { USB_KEYS } else { PS2_KEYS };
     let mut next = 0;
     let mut err = None;
     while next < steps.len() {
@@ -559,9 +571,8 @@ pub fn test_qemu(root: &Path, aarch64: bool) -> Result<(), String> {
             }
             next += 1;
         }
-        // The keyboard check waits for these keys.
-        if line.contains("kbd: ready") {
-            if let Err(e) = UnixStream::connect(&monitor).and_then(|mut m| m.write_all(KEYS.as_bytes())) {
+        if line.contains(keys.0) {
+            if let Err(e) = UnixStream::connect(&monitor).and_then(|mut m| m.write_all(keys.1.as_bytes())) {
                 err = Some(format!("{}: {e}", monitor.display()));
                 break;
             }

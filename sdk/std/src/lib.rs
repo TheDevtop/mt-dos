@@ -79,6 +79,13 @@ pub fn time() -> Result<(u64, u64), MtStatus> {
     Ok((mono, unix))
 }
 
+/// Waits ns nanoseconds: a wait on a word nobody wakes.
+pub fn sleep(ns: u64) {
+    let word = 0u32;
+    // SAFETY: word is live for the call; any status ends the sleep.
+    let _ = unsafe { ffi::MtWaitAddress(&word, 0, base_abi::MTOS_WAIT_PRIVATE, ns) };
+}
+
 pub fn random(out: &mut [u8]) -> Result<(), MtStatus> {
     // SAFETY: out is live for the call.
     ffi::ok(unsafe { ffi::MtGetRandom(ffi::buf_mut(out)) })
