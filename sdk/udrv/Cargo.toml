@@ -1,0 +1,9 @@
+[package]
+name = "sdk-udrv"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+base-abi = { path = "../../base/abi" }
+base-proto = { path = "../../base/proto" }
+sdk-std = { path = "../std" }

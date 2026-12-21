@@ -25,7 +25,7 @@ use mtoskrnl_hal_core::{PhysAddr, Prot, USER_VA_END, VirtAddr};
 use mtoskrnl_ke_ts::Mutex;
 use mtoskrnl_ke_vm as vm;
 
-pub use section::{BackingPager, Image, PAGE, Section, Seg, mtdll, register_ring, set_mtdll, unregister_ring, valid_prot};
+pub use section::{BackingPager, Image, Mem, PAGE, Section, Seg, mtdll, register_ring, set_mtdll, unregister_ring, valid_prot};
 use vad::{Kind, Vad, Vads};
 
 /// The lowest user address handed out; below it stays unmapped.
@@ -63,11 +63,12 @@ impl AddressSpace {
         let Kind::View { section, page, prot } = &v.kind else {
             return Ok(());
         };
+        let p = Prot { device: section.mem() == Mem::Device, ..hal_prot(*prot) };
         for i in 0..v.len / PAGE {
             let va = VirtAddr(start + i * PAGE);
             // SAFETY: root is this space's; the frame belongs to a section
-            // the VAD keeps alive while mapped.
-            if let Err(e) = unsafe { vm::map_user(self.root, va, section.frame(page + i), hal_prot(*prot)) } {
+            // the VAD keeps alive while mapped, or is a device's.
+            if let Err(e) = unsafe { vm::map_user(self.root, va, section.frame(page + i), p) } {
                 self.unmap_pages(start, &Vad { len: i * PAGE, kind: v.kind.clone() });
                 return Err(e);
             }
@@ -202,6 +203,56 @@ impl AddressSpace {
                 return Err(e);
             }
             v.insert(s, new);
+        }
+        Ok(())
+    }
+
+    /// Maps the device registers at [pa, pa + len) read-write and
+    /// uncached. pa is page-aligned; the caller has checked it is not RAM.
+    pub fn map_device(&self, pa: u64, len: usize) -> Result<usize, MtStatus> {
+        let s = Section::device(pa, len as u64)?;
+        self.map(&s, 0, len, MTOS_PROT_READ | MTOS_PROT_WRITE, None)
+    }
+
+    /// Maps len bytes of zeroed, physically contiguous memory below
+    /// max_phys read-write: (address, physical address).
+    pub fn alloc_dma(&self, len: usize, max_phys: u64) -> Result<(usize, u64), MtStatus> {
+        let s = Section::dma(len as u64, max_phys)?;
+        let pa = s.frame(0).0;
+        Ok((self.map(&s, 0, len, MTOS_PROT_READ | MTOS_PROT_WRITE, None)?, pa))
+    }
+
+    /// Writes [addr, addr+len) of DMA views back for the device, or drops
+    /// the CPU's view of it for what the device wrote.
+    pub fn sync_dma(&self, addr: usize, len: usize, to_device: bool) -> Result<(), MtStatus> {
+        let end = addr.checked_add(len).ok_or(MTOS_ERR_INVALID_ARG)?;
+        if len == 0 {
+            return Ok(());
+        }
+        let v = self.vads.lock();
+        let (a, b) = (addr & !(PAGE - 1), end.next_multiple_of(PAGE));
+        let parts = v.overlapping(a, b);
+        let mut at = addr;
+        for (s, vad) in &parts {
+            let Kind::View { section, .. } = &vad.kind else {
+                return Err(MTOS_ERR_INVALID_ARG);
+            };
+            if section.mem() != Mem::Dma || *s > at {
+                return Err(MTOS_ERR_INVALID_ARG);
+            }
+            at = (s + vad.len).min(end);
+        }
+        if at != end {
+            return Err(MTOS_ERR_INVALID_ARG);
+        }
+        // A DMA section's frames are one run, so its HHDM alias is too.
+        for (s, vad) in &parts {
+            let Kind::View { section, page, .. } = &vad.kind else {
+                continue;
+            };
+            let (lo, hi) = (addr.max(*s), end.min(s + vad.len));
+            let va = vm::frame_ptr(section.frame(*page)) as usize + (lo - s);
+            vm::dma_sync(VirtAddr(va), hi - lo, to_device);
         }
         Ok(())
     }

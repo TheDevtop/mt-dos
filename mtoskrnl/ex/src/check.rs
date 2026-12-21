@@ -477,7 +477,7 @@ fn post_worker(_: usize) {
                 break;
             }
             let req: Vec<u8> = buf.drain(..size).collect();
-            let r = msg::serve(&mut srv, ReqCtx { client: KERNEL, tag: 0 }, &req);
+            let r = base_proto::serve(&mut srv, ReqCtx { client: KERNEL, tag: 0 }, &req);
             if n.write(fid, 0, &r).is_err() {
                 return;
             }

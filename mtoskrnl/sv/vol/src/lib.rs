@@ -13,9 +13,9 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use base_abi::{MTOS_ERR_ACCESS, MTOS_ERR_NOT_FOUND, MtStatus};
-use base_proto::{PROTO_VERSION, QID_DIR, QID_FILE, Qid, ReqCtx, STAT_READ, Server, Stat, WalkResult, dir_read};
+use base_proto::{PROTO_VERSION, QID_DIR, QID_FILE, Qid, ReqCtx, STAT_READ, Server, Stat, WalkResult, dir_read, serve};
 use mtoskrnl_ke_ts::Mutex;
-use mtoskrnl_msg::{ChannelId, Endpoint, serve};
+use mtoskrnl_msg::{ChannelId, Endpoint};
 
 const ROOT: Qid = Qid { kind: QID_DIR, version: 0, path: 0 };
 

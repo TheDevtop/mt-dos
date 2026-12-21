@@ -12,7 +12,7 @@ use std::path::Path;
 use base_abi::{MT_KIND_DLL, MT_KIND_EXE, MT_KIND_KRNL, MT_KIND_SYS};
 use base_rtl::elf64::{self, DT_INIT_ARRAY, DT_NEEDED, DT_STRTAB, Elf64, PT_GNU_STACK, PT_LOAD, PT_TLS};
 
-use crate::image::{AARCH64, AMD64, PROGRAMS, driver_lib};
+use crate::image::{AARCH64, AMD64, PROGRAMS, UDRVS, driver_lib};
 
 const SHT_DYNSYM: u32 = 11;
 
@@ -28,6 +28,9 @@ pub fn check(root: &Path) -> Vec<String> {
         }
         for (_, bin) in PROGRAMS {
             imgs.push((t.join(bin), MT_KIND_EXE));
+        }
+        for (_, bin) in UDRVS {
+            imgs.push((d.join(bin), MT_KIND_EXE));
         }
         for (p, k) in imgs {
             if let Err(e) = check_one(&p, arch.machine, k) {

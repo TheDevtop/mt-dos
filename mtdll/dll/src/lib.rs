@@ -715,6 +715,54 @@ pub extern "C" fn MtUnloadDriver(driver_id: u32, flags: u32) -> MtStatus {
     status(sys::unload_driver(driver_id, flags))
 }
 
+// Ring 3 driver hardware access (MTOS_CAP_HW_ACCESS, 32A)
+
+/// # Safety
+///
+/// out_addr as mtos.h has it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn MtMapDevice(phys: u64, len: usize, out_addr: *mut *mut c_void) -> MtStatus {
+    // SAFETY: per the caller.
+    let Some(addr) = (unsafe { out(out_addr) }) else {
+        return MTOS_ERR_INVALID_ARG;
+    };
+    match sys::map_device(phys, len) {
+        Ok(va) => {
+            *addr = va as *mut c_void;
+            MTOS_OK
+        }
+        Err(e) => e,
+    }
+}
+
+/// # Safety
+///
+/// out_addr and out_phys as mtos.h has them.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn MtAllocDma(
+    len: usize,
+    max_phys: u64,
+    out_addr: *mut *mut c_void,
+    out_phys: *mut u64,
+) -> MtStatus {
+    // SAFETY: per the caller.
+    let (Some(addr), Some(phys)) = (unsafe { out(out_addr) }, unsafe { out(out_phys) }) else {
+        return MTOS_ERR_INVALID_ARG;
+    };
+    match sys::alloc_dma(len, max_phys) {
+        Ok((va, pa)) => {
+            (*addr, *phys) = (va as *mut c_void, pa);
+            MTOS_OK
+        }
+        Err(e) => e,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn MtSyncDma(addr: *mut c_void, len: usize, to_device: u32) -> MtStatus {
+    status(sys::sync_dma(addr as usize, len, to_device != 0))
+}
+
 // Loader (26B / 27A)
 
 /// # Safety

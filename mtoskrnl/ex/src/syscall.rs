@@ -17,6 +17,7 @@ use base_abi::*;
 use base_proto::{ORDWR, Qid, Stat, valid_name};
 use mtoskrnl_hal_core::{VirtAddr, cpu, user_range_ok};
 use mtoskrnl_ke_ts::{self as ts, RING_SLOTS};
+use mtoskrnl_ke_vm as vm;
 use mtoskrnl_mm::{BackingPager, Section};
 use mtoskrnl_msg::{self as msg, ChannelId};
 use mtoskrnl_ns::{MtFid, Namespace};
@@ -486,6 +487,32 @@ fn dispatch(p: &Arc<Process>, nr: u32, a: [u64; 6]) -> Result<(), MtStatus> {
                 return Err(MTOS_ERR_INVALID_ARG);
             }
             mtoskrnl_drv::unload(a[0] as u32, a[1] as u32 & MTOS_UNLOAD_FORCE != 0)
+        }
+        // Ring 3 drivers (32A): device registers anywhere but RAM, and DMA
+        // memory no IOMMU fences off.
+        MTOS_SYS_MAP_DEVICE => {
+            if p.caps & MTOS_CAP_HW_ACCESS == 0 {
+                return Err(MTOS_ERR_ACCESS);
+            }
+            if vm::is_ram(a[0], a[1]) {
+                return Err(MTOS_ERR_ACCESS);
+            }
+            let va = p.state.lock().space()?.map_device(a[0], a[1] as usize)?;
+            write_user(a[2], &(va as u64).to_le_bytes())
+        }
+        MTOS_SYS_ALLOC_DMA => {
+            if p.caps & MTOS_CAP_HW_ACCESS == 0 {
+                return Err(MTOS_ERR_ACCESS);
+            }
+            let (va, pa) = p.state.lock().space()?.alloc_dma(a[0] as usize, a[1])?;
+            write_user(a[2], &(va as u64).to_le_bytes())?;
+            write_user(a[3], &pa.to_le_bytes())
+        }
+        MTOS_SYS_SYNC_DMA => {
+            if p.caps & MTOS_CAP_HW_ACCESS == 0 {
+                return Err(MTOS_ERR_ACCESS);
+            }
+            p.state.lock().space()?.sync_dma(a[0] as usize, a[1] as usize, a[2] != 0)
         }
         _ => Err(MTOS_ERR_UNSUPPORTED),
     }

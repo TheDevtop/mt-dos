@@ -30,7 +30,7 @@ use base_proto::{
 use mtoskrnl_ke_ts::{self as ts, Mutex, Tid};
 
 pub use client::{Reply, clunk_client, open_fids, send_client};
-pub use serve::{Served, serve};
+pub use serve::Served;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChannelId(pub u64);

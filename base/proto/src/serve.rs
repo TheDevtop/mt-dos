@@ -1,15 +1,17 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! One T-message through a Server, as mtoskrnl_msg::serve does it for the
-//! built-in servers.
+//! One T-message through a Server: what every server loop does with a
+//! request, in the kernel, in a sys-*.sys and in a udrv-*.exe.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
 use base_abi::{MTOS_ERR_BAD_FORMAT, MTOS_ERR_BUFFER_TOO_SMALL, MTOS_ERR_NOT_FOUND, MtStatus};
-use base_proto::{HEADER_LEN, IOHDR, MAX_MSIZE, Msg, NO_TAG, ReqCtx, Server, Stat, decode, encode};
 
-pub(crate) fn encode_vec(tag: u16, m: &Msg) -> Result<Vec<u8>, MtStatus> {
+use crate::{HEADER_LEN, IOHDR, MAX_MSIZE, Msg, NO_TAG, ReqCtx, Server, Stat, decode, encode};
+
+/// m encoded with tag, in a buffer of its size.
+pub fn encode_vec(tag: u16, m: &Msg) -> Result<Vec<u8>, MtStatus> {
     let mut buf = vec![0; 512];
     let n = match encode(tag, m, &mut buf) {
         Err(MTOS_ERR_BUFFER_TOO_SMALL) => {
@@ -22,7 +24,7 @@ pub(crate) fn encode_vec(tag: u16, m: &Msg) -> Result<Vec<u8>, MtStatus> {
     Ok(buf)
 }
 
-pub(crate) fn rerror(tag: u16, status: MtStatus) -> Vec<u8> {
+pub fn rerror(tag: u16, status: MtStatus) -> Vec<u8> {
     encode_vec(tag, &Msg::Rerror { status, diag: "" }).unwrap_or_default()
 }
 

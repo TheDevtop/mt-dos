@@ -145,6 +145,8 @@ const DAG: &[(&str, &[&str])] = &[
 ];
 
 const SYS_DEPS: &[&str] = &["sdk-kdrv", "base-kabi", "base-proto", "base-abi"];
+// The Ring 3 drivers under drv/usr/.
+const UDRV_DEPS: &[&str] = &["sdk-udrv", "sdk-std", "base-proto", "base-abi"];
 
 // mtos-design.md §6.3: crates that must forbid unsafe.
 const FORBID: &[&str] = &[
@@ -169,6 +171,7 @@ const FORBID: &[&str] = &[
     "usr-a",
     "usr-b",
     "usr-stdtest",
+    "udrv-test",
 ];
 
 const MPL: &str = "This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.";
@@ -292,7 +295,9 @@ fn checkdeps(root: &Path, crates: &[Crate]) -> Vec<String> {
     let mut errs = Vec::new();
     for c in crates {
         // The out-of-tree drivers under drv/, not mtoskrnl/drv.
-        let allowed: Vec<&str> = if c.dir.starts_with(root.join("drv")) {
+        let allowed: Vec<&str> = if c.dir.starts_with(root.join("drv/usr")) {
+            UDRV_DEPS.to_vec()
+        } else if c.dir.starts_with(root.join("drv")) {
             SYS_DEPS.to_vec()
         } else if c.name == "mtoskrnl-ex" {
             BASE.iter().chain(KRNL).copied().collect()

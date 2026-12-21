@@ -17,9 +17,11 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use base_abi::{MTOS_ERR_ACCESS, MTOS_ERR_INVALID_ARG, MTOS_ERR_IS_DIR, MTOS_ERR_NOT_FOUND, MTOS_ERR_UNSUPPORTED, MtStatus};
-use base_proto::{PROTO_VERSION, QID_DIR, QID_FILE, Qid, ReqCtx, STAT_READ, STAT_WRITE, Server, Stat, WalkResult, dir_read};
+use base_proto::{
+    PROTO_VERSION, QID_DIR, QID_FILE, Qid, ReqCtx, STAT_READ, STAT_WRITE, Server, Stat, WalkResult, dir_read, serve,
+};
 use mtoskrnl_ke_ts::Mutex;
-use mtoskrnl_msg::{ChannelId, Endpoint, serve};
+use mtoskrnl_msg::{ChannelId, Endpoint};
 use mtoskrnl_ps::{self as ps, Process};
 
 const FILES: [&str; 3] = ["status", "mem", "ctl"];

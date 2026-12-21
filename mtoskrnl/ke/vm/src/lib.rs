@@ -63,6 +63,7 @@ fn zeroed(f: &mut Frames) -> Option<PhysAddr> {
 /// the running kernel root; nothing may run from lower-half addresses.
 pub unsafe fn init(map: &[BootMemoryRegion], root: PhysAddr) -> Result<(), MtStatus> {
     let ram = || map.iter().filter(|r| r.kind != BootMemoryKind::Reserved as u32);
+    keep_ram(ram().map(|r| (r.phys_start, r.phys_start + r.page_count * PAGE)));
     let lo = ram().map(|r| r.phys_start / PAGE).min().ok_or(MTOS_ERR_NO_MEM)?;
     let hi = ram().map(|r| r.phys_start / PAGE + r.page_count).max().ok_or(MTOS_ERR_NO_MEM)?;
     let n = (hi - lo) as usize;
@@ -88,6 +89,34 @@ pub unsafe fn init(map: &[BootMemoryRegion], root: PhysAddr) -> Result<(), MtSta
     // SAFETY: the trampoline is gone, so nothing uses the loader's memory.
     unsafe { reclaim(map, BootMemoryKind::BootReclaimable) };
     Ok(())
+}
+
+// RAM as the boot memory map gave it (every region not Reserved), merged:
+// the map itself is boot memory, gone after init. Past RAM_RANGES the last
+// range swallows the rest, which only refuses more.
+const RAM_RANGES: usize = 32;
+static RAM: SpinLock<([(u64, u64); RAM_RANGES], usize)> = SpinLock::new(72, Irql::Dispatch, ([(0, 0); RAM_RANGES], 0));
+
+fn keep_ram(regions: impl Iterator<Item = (u64, u64)>) {
+    let mut g = RAM.lock();
+    let (r, n) = &mut *g;
+    for (a, b) in regions {
+        if let Some(e) = r[..*n].iter_mut().find(|e| a <= e.1 && b >= e.0) {
+            *e = (e.0.min(a), e.1.max(b));
+        } else if *n < RAM_RANGES {
+            r[*n] = (a, b);
+            *n += 1;
+        } else {
+            r[RAM_RANGES - 1] = (r[RAM_RANGES - 1].0.min(a), r[RAM_RANGES - 1].1.max(b));
+        }
+    }
+}
+
+/// Whether [pa, pa+len) touches RAM: what MtMapDevice refuses.
+pub fn is_ram(pa: u64, len: u64) -> bool {
+    let end = pa.saturating_add(len);
+    let g = RAM.lock();
+    g.0[..g.1].iter().any(|&(a, b)| pa < b && end > a)
 }
 
 /// Frees every region of kind in the boot memory map: BootBundle once

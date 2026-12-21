@@ -3,8 +3,12 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
+mod serve;
 mod wire;
 
+pub use serve::{encode_vec, rerror, serve};
 pub use wire::{Header, Msg, decode, dir_read, encode, twalk, valid_name};
 
 use base_abi::{MTOS_ERR_INVALID_ARG, MTOS_ERR_UNSUPPORTED, MtStatus};

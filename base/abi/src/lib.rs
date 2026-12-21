@@ -205,3 +205,7 @@ pub const MTOS_SYS_QUERY_TIME: u32 = 37;
 pub const MTOS_SYS_GET_RANDOM: u32 = 38;
 pub const MTOS_SYS_LOAD_DRIVER: u32 = 39;
 pub const MTOS_SYS_UNLOAD_DRIVER: u32 = 40;
+// Ring 3 drivers' hardware access (MTOS_CAP_HW_ACCESS, 32A).
+pub const MTOS_SYS_MAP_DEVICE: u32 = 41;
+pub const MTOS_SYS_ALLOC_DMA: u32 = 42;
+pub const MTOS_SYS_SYNC_DMA: u32 = 43;

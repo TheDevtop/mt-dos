@@ -7,6 +7,7 @@ members = [
     "sys/st/usbstor",
     "sys/st/vblk",
     "sys/test",
+    "usr/test",
 ]
 
 [profile.dev]

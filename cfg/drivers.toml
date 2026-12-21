@@ -37,3 +37,25 @@ ring = "kernel"
 arch = "aarch64"
 srv = "blk0"
 boot = true
+
+# test-qemu's Ring 3 driver (drv/usr/test), \srv\utest, mounted at \utest
+# by \cfg\mounts: it reads one register of a device it is given, the HPET
+# on amd64 (no device tree there, so cfg names it) and the PL011 on aarch64.
+[driver.udrv_test]
+path = "\\drv\\udrv-test.exe"
+ring = "user"
+arch = "amd64"
+hw = true
+cfg = "reg=0xfed00000,0x400 check=0x4,0x989680"
+srv = "utest"
+boot = false
+
+[driver.udrv_test_dt]
+path = "\\drv\\udrv-test.exe"
+ring = "user"
+arch = "aarch64"
+hw = true
+match = { dt = "arm,pl011" }
+cfg = "check=0xfe0,0x11"
+srv = "utest"
+boot = false

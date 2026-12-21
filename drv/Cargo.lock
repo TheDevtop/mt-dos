@@ -30,6 +30,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdk-std"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+]
+
+[[package]]
+name = "sdk-udrv"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "sdk-std",
+]
+
+[[package]]
 name = "sys-fat"
 version = "0.1.0"
 dependencies = [
@@ -82,4 +98,14 @@ dependencies = [
  "base-abi",
  "base-proto",
  "sdk-kdrv",
+]
+
+[[package]]
+name = "udrv-test"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "sdk-std",
+ "sdk-udrv",
 ]

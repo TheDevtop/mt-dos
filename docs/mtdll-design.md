@@ -420,6 +420,11 @@ MtStatus MtGetRandom(MtMutBuf out);
 MtStatus MtLoadDriver(MtFid sys_fid, MtBuf cfg, MtBuf ports, uint32_t* out_driver_id);
 MtStatus MtUnloadDriver(uint32_t driver_id, uint32_t flags);
 
+/* Ring 3 driver hardware access: MTOS_CAP_HW_ACCESS, non-DMA-isolated (32A) */
+MtStatus MtMapDevice(uint64_t phys, size_t len, void** out_addr);
+MtStatus MtAllocDma(size_t len, uint64_t max_phys, void** out_addr, uint64_t* out_phys);
+MtStatus MtSyncDma(void* addr, size_t len, uint32_t to_device);
+
 /* User-Mode Loader (Ldr*) & Minimal CRT Runtime (26B / 27A / 28A / 29A) */
 void      LdrInitializeThunk(const MtStartupInfo* info);
 MtStatus LdrLoad(MtStr name, MtHandle* out_module);
@@ -447,6 +452,7 @@ _Noreturn void MtAbort(MtStatus code, MtStr reason);
 | **Exit Wrapper (28A)** | `MtExitProcess` | `mtdll-dll` -> `mtdll-rt` -> `raw_exit_process` | Runs `DT_FINI_ARRAY`, then raw trap |
 | **Memory, Sections & Rings** | `MtReserveRange`, `MtCreateSection`, `MtMapView`, `MtUnmapView`, `MtProtectView`, `MtMapRing` | `mtdll-dll` -> `mtdll-sys` | Yes |
 | **Time, Entropy & Drivers** | `MtQueryTime`, `MtGetRandom`, `MtLoadDriver`, `MtUnloadDriver` | `mtdll-dll` -> `mtdll-sys` | Yes |
+| **Ring 3 Hardware Access (32A)** | `MtMapDevice`, `MtAllocDma`, `MtSyncDma` | `mtdll-dll` -> `mtdll-sys` | Yes |
 | **Dynamic Loader (`Ldr*`)** | `LdrInitializeThunk`, `LdrLoad`, `LdrUnload`, `LdrGetSymbol` | `mtdll-dll` -> `mtdll-ldr` | User mode (calls `MtWalk`/`Open`/`ReserveRange`/`CreateSection`/`MapView`/`ProtectView`) |
 | **Minimal CRT & Heap (29A)** | `MtHeapAlloc`, `MtHeapRealloc`, `MtHeapFree`, `MtGetStartupInfo`, `MtAbort` | `mtdll-dll` -> `mtdll-rt` | User mode (slab arenas via `MtCreateSection`/`MapView`; `MtAbort` calls `MtWrite` + `raw_exit_process`) |
 

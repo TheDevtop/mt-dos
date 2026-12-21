@@ -461,6 +461,15 @@ name = "sdk-toml"
 version = "0.1.0"
 
 [[package]]
+name = "sdk-udrv"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "sdk-std",
+]
+
+[[package]]
 name = "smoltcp"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -552,6 +561,7 @@ name = "usr-sm"
 version = "0.1.0"
 dependencies = [
  "base-abi",
+ "base-proto",
  "sdk-std",
  "sdk-toml",
 ]

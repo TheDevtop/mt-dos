@@ -211,7 +211,7 @@ sdk/                            # Compiled INTO apps/drivers (never into mtoskrn
   std/        (sdk-std)         # Safe Rust wrapper over mtos.dll (M1 runtime)
   crt/        (sdk-crt)         # Optional C runtime shim targeting mtos.dll (M3)
   kdrv/       (sdk-kdrv)    # Safe wrapper over base-kabi + export_kdrv!
-  udrv/       (sdk-udrv)    # Ring 3 driver server loop & BAR/IRQ/DMA helpers
+  udrv/       (sdk-udrv)    # Ring 3 driver server loop, Device from argv, Mmio/Dma
   draw/       (sdk-draw)        # Deferred (M3): client lib for \dev\draw, \dev\mouse
 
 drv/                            # EXCLUDED out-of-tree workspace
@@ -525,13 +525,14 @@ MtOS exposes a unified virtual hierarchy rooted at `\` alongside classic Windows
 ### 10.1 Canonical C ABI (`mtos.h`, `MTOS_API_VERSION = 1`)
 
 * **Canonical `MtStatus` codes (`base/abi`, `u32`):** `MTOS_OK = 0`, `MTOS_ERR_INVALID_ARG = 1`, `MTOS_ERR_NOT_FOUND = 2`, `MTOS_ERR_NOT_DIR = 3`, `MTOS_ERR_IS_DIR = 4`, `MTOS_ERR_ACCESS = 5`, `MTOS_ERR_BUSY = 6`, `MTOS_ERR_EXISTS = 7`, `MTOS_ERR_NO_MEM = 8`, `MTOS_ERR_IO = 9`, `MTOS_ERR_BROKEN_PIPE = 10`, `MTOS_ERR_TIMEOUT = 11`, `MTOS_ERR_CANCELLED = 12`, `MTOS_ERR_UNSUPPORTED = 13`, `MTOS_ERR_BAD_FORMAT = 14`, `MTOS_ERR_ABI_MISMATCH = 15`, `MTOS_ERR_UNLOADING = 16`, `MTOS_ERR_WOULD_BLOCK = 17`, `MTOS_ERR_BUFFER_TOO_SMALL = 18`.
-* **Syscall IDs (`base/abi`):** `MTOS_SYS_*`, numbered from `1` in `mtos.h` declaration order over the calls that trap (`MTOS_SYS_BIND = 1` … `MTOS_SYS_UNLOAD_DRIVER = 40`). `Ldr*`, `MtHeap*` and `MtGetStartupInfo` stay inside `mtos.dll`; `MtAbort` uses `MTOS_SYS_EXIT_PROCESS`. `0` is invalid.
+* **Syscall IDs (`base/abi`):** `MTOS_SYS_*`, numbered from `1` in `mtos.h` declaration order over the calls that trap (`MTOS_SYS_BIND = 1` … `MTOS_SYS_SYNC_DMA = 43`). `Ldr*`, `MtHeap*` and `MtGetStartupInfo` stay inside `mtos.dll`; `MtAbort` uses `MTOS_SYS_EXIT_PROCESS`. `0` is invalid.
 * **Timeout convention:** `timeout_ns == 0` means non-blocking poll; `timeout_ns == UINT64_MAX` means wait indefinitely.
 * **Capability flags (`cap_mask`, 16A):** `MTOS_CAP_LOAD_DRV = 1u << 0`, `MTOS_CAP_MOUNT = 1u << 1`, `MTOS_CAP_SPAWN = 1u << 2`, `MTOS_CAP_HW_ACCESS = 1u << 3`, `MTOS_CAP_ALL = 0x0Fu`. Effective child caps = `parent.cap_mask & requested_cap_mask` (drop-only).
 * **Namespace inheritance flags (`ns_flags`):** `MTOS_NS_SHARE = 0`, `MTOS_NS_COPY = 1`, `MTOS_NS_CLEAN = 2`.
 * **Bind mode flags:** `MTOS_BIND_REPLACE = 0`, `MTOS_BIND_BEFORE = 1`, `MTOS_BIND_AFTER = 2`, OR-able with `MTOS_BIND_CREATE = 0x10` (`MCREATE` union-dir create flag).
 * **Pipe flags:** `MTOS_PIPE_STREAM = 0`, `MTOS_PIPE_MSG = 1`.
 * **Driver flags:** `MtLoadDriver` needs `MTOS_CAP_LOAD_DRV` and takes the driver's allowed I/O ports as little-endian `u16`s in `ports`; `MtUnloadDriver` needs it too and takes `MTOS_UNLOAD_FORCE = 1` in `flags`.
+* **Hardware access (32A):** `MtMapDevice`, `MtAllocDma` and `MtSyncDma` need `MTOS_CAP_HW_ACCESS`, else `MTOS_ERR_ACCESS`. `MtMapDevice` maps `len` bytes of device registers at page-aligned `phys` read-write and uncached, refusing (`MTOS_ERR_ACCESS`) any range touching RAM in the boot memory map. `MtAllocDma` maps `len` bytes of zeroed, physically contiguous memory below `max_phys` (and below the platform's DMA limit) read-write and cached, giving its physical address. Both go away with `MtUnmapView` or the process. `MtSyncDma(addr, len, to_device)` cleans (`1`) or invalidates (`0`) the caches over the caller's DMA memory, for devices that do not snoop them; elsewhere it is `MTOS_ERR_INVALID_ARG`. Without an IOMMU a device keeps writing wherever it was told: a driver stops it before freeing its DMA memory.
 * **Protection flags (`prot`):** `MTOS_PROT_READ = 1`, `MTOS_PROT_WRITE = 2`, `MTOS_PROT_EXEC = 4`; `READ` required, `WRITE | EXEC` rejected.
 * **Trap ABI (`amd64`):** `rax` = `MTOS_SYS_*`, arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9` (a `MtStr`/`MtBuf` takes two), `MtStatus` in `rax`; a call needing more than six words passes one pointer to an argument struct (`MTOS_SYS_CREATE`: `MtCreateArgs`).
 * **Futex flags (18A):** `MTOS_WAIT_PRIVATE = 0`, `MTOS_WAIT_SHARED = 1` (reserved; returns `MTOS_ERR_UNSUPPORTED` in M1).
@@ -684,6 +685,11 @@ MtStatus MtGetRandom(MtMutBuf out);
 MtStatus MtLoadDriver(MtFid sys_fid, MtBuf cfg, MtBuf ports, uint32_t* out_driver_id);
 MtStatus MtUnloadDriver(uint32_t driver_id, uint32_t flags);
 
+/* Ring 3 driver hardware access: MTOS_CAP_HW_ACCESS, non-DMA-isolated (32A) */
+MtStatus MtMapDevice(uint64_t phys, size_t len, void** out_addr);
+MtStatus MtAllocDma(size_t len, uint64_t max_phys, void** out_addr, uint64_t* out_phys);
+MtStatus MtSyncDma(void* addr, size_t len, uint32_t to_device);
+
 /* User-Mode Loader (Ldr*) & Minimal CRT Runtime (26B / 27A / 28A / 29A) */
 void      LdrInitializeThunk(const MtStartupInfo* info);
 MtStatus LdrLoad(MtStr name, MtHandle* out_module);
@@ -762,9 +768,11 @@ After kernel Phase 1 hands off to `C:\MTOS\Programs\sm.exe`:
 1. Binds `C:\MTOS\Config\` and `C:\ProgramData\Config\` (`MTOS_BIND_BEFORE | MTOS_BIND_CREATE`) onto `\cfg\`, likewise `\drv\`, and `C:\MTOS\Programs\` onto `\bin\`, then parses `\cfg\drivers.toml`, `\cfg\mounts`, and (when networking is enabled) `\cfg\net.toml`.
 2. **Skips** `boot = true` entries (already loaded by Phase 1 from `boot.bnd`) and entries whose optional `arch` does not match the running architecture (**33A**).
 3. Loads non-boot `sys-*.sys` drivers (such as `sys-ps2kbd.sys` on `amd64`, **22B**) by opening their read-only `MtFid` and calling `MtLoadDriver(sys_fid, cfg, ports, &mut id)` (`ports`: the little-endian `u16` I/O ports from the entry's `ports = [...]`, e.g. `0x60`/`0x64`). If `sys-ps2kbd.sys` returns `MTOS_ERR_NOT_FOUND`/`MTOS_ERR_UNSUPPORTED` on headless hardware, log and continue.
-4. Spawns Ring 3 `udrv-*.exe` drivers (M2+) with `MTOS_NS_CLEAN` namespaces and tight `cap_mask` (only `MTOS_CAP_HW_ACCESS` when explicitly required, **16A** / **32A**).
-5. Mounts secondary volumes (`D:\`, `E:\`) from `\cfg\mounts` and restarts crashed Ring 3 servers.
+4. Spawns Ring 3 `udrv-*.exe` drivers (`ring = "user"`) with `MTOS_NS_CLEAN` namespaces and tight `cap_mask` (`MTOS_CAP_HW_ACCESS` only with `hw = true`, else none, **16A** / **32A**). A clean namespace holds nothing, so sm passes what the driver needs as arguments, `sdk_udrv::Device::from_args` reading them back: `srv=<srv>`, then for `match = { dt = "<compatible>" }` the first such device in `\dev\dt` as one `reg=<addr>,<len>` per window and one `irq=<intid>` per interrupt, then the words of `cfg`. It waits up to 5 s for the driver to post `\srv\<srv>` (or exit) before going on, so `\cfg\mounts` can mount it, and keeps the drivers' handles for the session.
+5. Mounts secondary volumes (`D:\`, `E:\`) from `\cfg\mounts`. Restarting crashed Ring 3 servers is deferred.
 6. Prints `sm: starting C:\MTOS\Programs\cmd.exe`, launches it and waits via `MtWaitProcess`.
+
+*`sdk-udrv` (`sdk/udrv`):* a Ring 3 driver is an `sdk_std::exe!` program, `#![forbid(unsafe_code)]`; `sdk-udrv` holds the unsafe code. `Device::from_args()` reads back what sm passed (`srv`, `reg`, `irq`, the rest as `cfg`). `Mmio::map(phys, len)` maps a register window (any alignment, whole pages underneath) with bounds-checked volatile `read32`/`write32`/`read8`/`write8`; `Dma::alloc(len, max_phys)` gives a block with `phys()`, volatile `read32`/`write32`, `read`/`write` copies and `sync_to_device`/`sync_from_device`; both unmap on drop. `serve(name, &mut server)` makes a pipe, posts one end as `\srv\<name>` (**15A**) and serves `base-proto` requests from the other through `base_proto::serve`, one at a time, until the pipe ends; every client arrives through the one pipe as `ClientId(0)`. `test-qemu` runs `udrv-test.exe` (`drv/usr/test`) this way on both architectures: started by sm with `hw = true`, it checks DMA memory written, synced and read back, `MtMapDevice` refusing RAM, and one register of a device it is given (the PL011's PeriphID through `match = { dt = "arm,pl011" }` on aarch64; the HPET, named in `cfg`, on amd64), and serves the results as `\srv\utest\status`, which `\cfg\mounts` mounts at `\utest` and the session types.
 
 ### 11.2 `cmd.exe` & M1 Utilities (`usr/cmd`)
 

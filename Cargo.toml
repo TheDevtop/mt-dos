@@ -40,6 +40,7 @@ members = [
     "sdk/kdrv",
     "sdk/std",
     "sdk/toml",
+    "sdk/udrv",
     "usr/a",
     "usr/b",
     "usr/cmd",

@@ -2,3 +2,6 @@
 # <drive_or_prefix> <srv_name> <mode> [attach_args]
 # mode is replace, before or after. For example:
 # D:\ fat1 replace part=1
+
+# test-qemu: udrv-test.exe, started by sm.exe from drivers.toml.
+\utest utest replace

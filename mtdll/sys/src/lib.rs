@@ -343,3 +343,25 @@ pub fn unload_driver(id: u32, flags: u32) -> Result<(), MtStatus> {
     // SAFETY: no memory is passed.
     unsafe { sys(MTOS_SYS_UNLOAD_DRIVER, [id as usize, flags as usize, 0, 0, 0, 0]) }
 }
+
+/// MtMapDevice: the device registers at phys, mapped where nothing is.
+pub fn map_device(phys: u64, len: usize) -> Result<usize, MtStatus> {
+    let mut va = 0usize;
+    // SAFETY: the kernel writes va and maps only where nothing is.
+    unsafe { sys(MTOS_SYS_MAP_DEVICE, [phys as usize, len, at(&mut va), 0, 0, 0]) }?;
+    Ok(va)
+}
+
+/// MtAllocDma: (address, physical address).
+pub fn alloc_dma(len: usize, max_phys: u64) -> Result<(usize, u64), MtStatus> {
+    let (mut va, mut pa) = (0usize, 0u64);
+    // SAFETY: the kernel writes va and pa and maps only where nothing is.
+    unsafe { sys(MTOS_SYS_ALLOC_DMA, [len, max_phys as usize, at(&mut va), at(&mut pa), 0, 0]) }?;
+    Ok((va, pa))
+}
+
+/// MtSyncDma: the kernel checks the range is DMA memory of the caller's.
+pub fn sync_dma(addr: usize, len: usize, to_device: bool) -> Result<(), MtStatus> {
+    // SAFETY: cache maintenance changes no memory the caller sees.
+    unsafe { sys(MTOS_SYS_SYNC_DMA, [addr, len, to_device as usize, 0, 0, 0]) }
+}

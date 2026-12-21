@@ -4,7 +4,7 @@
 
 use alloc::vec::Vec;
 
-use base_abi::{MTOS_API_VERSION, MTOS_TIMEOUT_INFINITE, MtStartupInfo, MtStatus, MtStr};
+use base_abi::{MTOS_API_VERSION, MTOS_ERR_TIMEOUT, MTOS_TIMEOUT_INFINITE, MtStartupInfo, MtStatus, MtStr};
 
 use crate::Fid;
 use crate::ffi::{self, buf, ok, str};
@@ -51,6 +51,17 @@ impl Process {
         // SAFETY: code is live for the call.
         ok(unsafe { ffi::MtWaitProcess(self.0, MTOS_TIMEOUT_INFINITE, &mut code) })?;
         Ok(code)
+    }
+
+    /// Waits up to timeout_ns: the exit code, or None while it still runs.
+    pub fn wait_timeout(&self, timeout_ns: u64) -> Result<Option<i32>, MtStatus> {
+        let mut code = 0;
+        // SAFETY: code is live for the call.
+        match ok(unsafe { ffi::MtWaitProcess(self.0, timeout_ns, &mut code) }) {
+            Ok(()) => Ok(Some(code)),
+            Err(MTOS_ERR_TIMEOUT) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 }
 

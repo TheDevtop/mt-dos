@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use base_abi::{MTOS_ERR_INVALID_ARG, MTOS_ERR_NO_MEM, MTOS_PROT_EXEC, MTOS_PROT_READ, MTOS_PROT_WRITE, MtStatus};
 use mtoskrnl_hal_core::PhysAddr;
 use mtoskrnl_ke_ts::Mutex;
-use mtoskrnl_ke_vm::{alloc_frame, frame_ptr, free_frame};
+use mtoskrnl_ke_vm::{self as vm, alloc_frame, frame_ptr, free_frame};
 
 pub const PAGE: usize = 4096;
 
@@ -36,18 +36,32 @@ pub fn valid_prot(prot: u32) -> bool {
         && prot & (MTOS_PROT_WRITE | MTOS_PROT_EXEC) != MTOS_PROT_WRITE | MTOS_PROT_EXEC
 }
 
+/// What a section's frames are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mem {
+    /// Frames of its own.
+    Ram,
+    /// A device's registers: not RAM, not owned, mapped uncached.
+    Device,
+    /// One physically contiguous run of its own, for a device to reach.
+    Dma,
+}
+
 pub struct Section {
     frames: Vec<PhysAddr>,
     size: u64,
     prot: u32,
     // File-backed: writable views get a private copy.
     file: bool,
+    mem: Mem,
 }
 
 impl Drop for Section {
     fn drop(&mut self) {
-        for &f in &self.frames {
-            free_frame(f);
+        match self.mem {
+            Mem::Ram => self.frames.iter().for_each(|&f| free_frame(f)),
+            Mem::Dma => vm::free_dma(self.frames[0], self.frames.len() * PAGE),
+            Mem::Device => {}
         }
     }
 }
@@ -65,7 +79,7 @@ impl Section {
             return Err(MTOS_ERR_INVALID_ARG);
         }
         let n = usize::try_from(size.div_ceil(PAGE as u64)).map_err(|_| MTOS_ERR_NO_MEM)?;
-        let mut s = Section { frames: Vec::new(), size, prot, file };
+        let mut s = Section { frames: Vec::new(), size, prot, file, mem: Mem::Ram };
         s.frames.try_reserve_exact(n).map_err(|_| MTOS_ERR_NO_MEM)?;
         for _ in 0..n {
             s.frames.push(alloc_frame()?);
@@ -76,6 +90,39 @@ impl Section {
     /// Zeroed anonymous memory.
     pub fn anon(size: u64, prot: u32) -> Result<Arc<Section>, MtStatus> {
         Ok(Arc::new(Section::alloc(size, prot, false)?))
+    }
+
+    /// The device registers at [pa, pa + size), page-aligned, read-write.
+    pub fn device(pa: u64, size: u64) -> Result<Arc<Section>, MtStatus> {
+        if size == 0 || pa % PAGE as u64 != 0 {
+            return Err(MTOS_ERR_INVALID_ARG);
+        }
+        let n = usize::try_from(size.div_ceil(PAGE as u64)).map_err(|_| MTOS_ERR_INVALID_ARG)?;
+        pa.checked_add((n * PAGE) as u64).ok_or(MTOS_ERR_INVALID_ARG)?;
+        let mut frames = Vec::new();
+        frames.try_reserve_exact(n).map_err(|_| MTOS_ERR_NO_MEM)?;
+        frames.extend((0..n).map(|i| PhysAddr(pa + (i * PAGE) as u64)));
+        let prot = MTOS_PROT_READ | MTOS_PROT_WRITE;
+        Ok(Arc::new(Section { frames, size, prot, file: false, mem: Mem::Device }))
+    }
+
+    /// size bytes of zeroed, physically contiguous memory below max_phys
+    /// (and below what the platform's DMA reaches), read-write.
+    pub fn dma(size: u64, max_phys: u64) -> Result<Arc<Section>, MtStatus> {
+        let n = usize::try_from(size.div_ceil(PAGE as u64)).map_err(|_| MTOS_ERR_NO_MEM)?;
+        if n == 0 {
+            return Err(MTOS_ERR_INVALID_ARG);
+        }
+        let mut frames = Vec::new();
+        frames.try_reserve_exact(n).map_err(|_| MTOS_ERR_NO_MEM)?;
+        let (pa, va) = vm::alloc_dma(n * PAGE, PAGE, max_phys)?;
+        // SAFETY: the run is ours, n pages, mapped in the HHDM at va.
+        unsafe { core::ptr::write_bytes(va.0 as *mut u8, 0, n * PAGE) };
+        // No dirty line may later land on what the device writes.
+        vm::dma_sync(va, n * PAGE, true);
+        frames.extend((0..n).map(|i| PhysAddr(pa.0 + (i * PAGE) as u64)));
+        let prot = MTOS_PROT_READ | MTOS_PROT_WRITE;
+        Ok(Arc::new(Section { frames, size, prot, file: false, mem: Mem::Dma }))
     }
 
     /// size bytes read through pager; a short file leaves the rest zero.
@@ -121,6 +168,10 @@ impl Section {
 
     pub fn is_file(&self) -> bool {
         self.file
+    }
+
+    pub fn mem(&self) -> Mem {
+        self.mem
     }
 
     pub(crate) fn frame(&self, page: usize) -> PhysAddr {

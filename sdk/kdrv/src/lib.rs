@@ -13,7 +13,6 @@
 extern crate alloc;
 
 mod host;
-mod serve;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -28,7 +27,7 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, Ordering};
 
 use base_abi::{MTOS_ERR_BUSY, MTOS_ERR_CANCELLED, MTOS_ERR_INVALID_ARG, MTOS_ERR_WOULD_BLOCK, MTOS_OK, MtStatus, MT_KIND_SYS};
 use base_kabi::KDRV_ABI_VERSION;
-use base_proto::{ClientId, MAX_MSIZE, Msg, NO_TAG, ReqCtx, Server, decode};
+use base_proto::{ClientId, MAX_MSIZE, Msg, NO_TAG, ReqCtx, Server, decode, encode_vec, rerror, serve};
 
 pub use base_kabi::{ByteSlice, DriverVtable, HostApi, PciAddr};
 pub use host::Host;
@@ -160,7 +159,7 @@ fn retry<D: Driver>(s: &mut Slot<D>, out: &mut Out) {
         let mut moved = false;
         let mut i = 0;
         while i < s.parked.len() {
-            let r = serve::serve(&mut s.d, s.parked[i].ctx, &s.parked[i].req);
+            let r = serve(&mut s.d, s.parked[i].ctx, &s.parked[i].req);
             if blocked(&r) {
                 i += 1;
                 continue;
@@ -200,7 +199,7 @@ impl Host {
             p.insert(t, None);
             t
         };
-        let r = serve::encode_vec(tag, m).and_then(|req| self.send(chan, tag, &req));
+        let r = encode_vec(tag, m).and_then(|req| self.send(chan, tag, &req));
         if let Err(e) = r {
             PENDING.lock(*self).remove(&tag);
             return Err(e);
@@ -234,7 +233,7 @@ extern "C" fn on_msg<D: Driver>(ctx: *mut c_void, client: u64, chan: u64, tag: u
     {
         let mut g = s.lock(h);
         let ctx = ReqCtx { client: ClientId(client), tag };
-        let r = serve::serve(&mut g.d, ctx, req);
+        let r = serve(&mut g.d, ctx, req);
         if blocked(&r) {
             g.parked.push(Parked { chan, ctx, req: req.to_vec() });
         } else {
@@ -259,7 +258,7 @@ extern "C" fn on_flush<D: Driver>(ctx: *mut c_void, chan: u64, old_tag: u16) {
         i.map(|i| g.parked.remove(i))
     };
     if p.is_some() {
-        let _ = h.reply(chan, old_tag, &serve::rerror(old_tag, MTOS_ERR_CANCELLED));
+        let _ = h.reply(chan, old_tag, &rerror(old_tag, MTOS_ERR_CANCELLED));
     }
 }
 

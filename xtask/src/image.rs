@@ -219,6 +219,10 @@ pub fn driver_lib(p: &str) -> String {
     format!("lib{}.so", p.replace('-', "_"))
 }
 
+/// The Ring 3 drivers in C:\MTOS\Drivers\, on both: (package, binary),
+/// installed as <binary>.exe.
+pub const UDRVS: [(&str, &str); 1] = [("udrv-test", "udrv-test")];
+
 /// Builds everything for arch and returns the disk image path.
 pub fn build(root: &Path, arch: &Arch) -> Result<PathBuf, String> {
     let (a, drv) = (arch.name, root.join("drv"));
@@ -233,6 +237,9 @@ pub fn build(root: &Path, arch: &Arch) -> Result<PathBuf, String> {
     let lib = format!("-L{}", out.display());
     for (p, _) in PROGRAMS {
         build_elf(root, root, a, p, "exe.ld", "--bins", &[&lib])?;
+    }
+    for (p, _) in UDRVS {
+        build_elf(root, &drv, a, p, "exe.ld", "--bins", &[&lib])?;
     }
     let dd = drv.join(format!("target/{a}-unknown-mtos/debug"));
     let mut files = Vec::new();
@@ -257,6 +264,9 @@ pub fn build(root: &Path, arch: &Arch) -> Result<PathBuf, String> {
     ];
     for p in arch.on_disk {
         copies.push((dd.join(driver_lib(p)), format!("/MTOS/Drivers/{p}.sys")));
+    }
+    for (_, bin) in UDRVS {
+        copies.push((dd.join(bin), format!("/MTOS/Drivers/{bin}.exe")));
     }
     for (_, bin) in PROGRAMS {
         copies.push((td.join(bin), format!("/MTOS/Programs/{bin}.exe")));
@@ -392,7 +402,7 @@ const EXPECT_AARCH64: [&str; 31] = [
 // Then sm.exe and cmd.exe, on both: each line to wait for, and what to
 // type at the console UART once it comes. Nothing expected may be in what was typed, as
 // \dev\cons echoes it.
-const SESSION: [(&str, &str); 17] = [
+const SESSION: [(&str, &str); 20] = [
     ("sm: starting C:\\MTOS\\Programs\\cmd.exe", "dir C:\\\n"),
     ("<DIR> EFI", ""),
     ("<DIR> MTOS", ""),
@@ -408,7 +418,10 @@ const SESSION: [(&str, &str); 17] = [
     ("stdtest: ok", ""),
     ("ldrtest: ok", ""),
     ("ldrtest: fini", "cd MTOS\ncd\n"),
-    ("C:\\MTOS", "exit\n"),
+    ("C:\\MTOS", "type \\utest\\status\n"),
+    ("dma ok", ""),
+    ("ram refused", ""),
+    ("mmio ok", "exit\n"),
     ("boot: C:\\MTOS\\Programs\\sm.exe exited 0", ""),
 ];
 
