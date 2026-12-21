@@ -65,3 +65,12 @@ dependencies = [
  "base-proto",
  "sdk-kdrv",
 ]
+
+[[package]]
+name = "sys-xhci"
+version = "0.1.0"
+dependencies = [
+ "base-abi",
+ "base-proto",
+ "sdk-kdrv",
+]

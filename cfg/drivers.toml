@@ -22,3 +22,11 @@ arch = "amd64"
 srv = "kbd0"
 ports = [0x60, 0x64]
 boot = false
+
+[driver.usb_xhci]
+path = "\\drv\\sys-xhci.sys"
+ring = "kernel"
+arch = "aarch64"
+match = { pci_class = "0C:03:30" }
+srv = "usb0"
+boot = true

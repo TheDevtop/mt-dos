@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "sys/bus/xhci",
     "sys/fs/fat",
     "sys/hid/ps2kbd",
     "sys/st/vblk",

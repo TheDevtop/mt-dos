@@ -16,8 +16,9 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use base_abi::{
     MTOS_BIND_REPLACE, MTOS_CAP_ALL, MTOS_ERR_ACCESS, MTOS_ERR_BAD_FORMAT, MTOS_ERR_BROKEN_PIPE, MTOS_ERR_BUSY,
-    MTOS_ERR_INVALID_ARG, MTOS_ERR_NOT_FOUND, MTOS_ERR_UNLOADING, MTOS_ERR_UNSUPPORTED, MTOS_INVALID_FID, MTOS_NS_COPY,
-    MTOS_NS_SHARE, MTOS_OK, MTOS_OP_READ, MTOS_WAIT_PRIVATE, MtCompletion, MtStatus, MT_KIND_DLL, MT_KIND_EXE,
+    MTOS_ERR_INVALID_ARG, MTOS_ERR_NOT_FOUND, MTOS_ERR_TIMEOUT, MTOS_ERR_UNLOADING, MTOS_ERR_UNSUPPORTED,
+    MTOS_INVALID_FID, MTOS_NS_COPY, MTOS_NS_SHARE, MTOS_OK, MTOS_OP_READ, MTOS_WAIT_PRIVATE, MtCompletion, MtStatus,
+    MT_KIND_DLL, MT_KIND_EXE,
 };
 use base_bootabi::{BootInfo, Bundle, HHDM_BASE, KERNEL_VIRT_BASE, MMIO_BASE};
 use base_proto::{ClientId, OREAD, ORDWR, QID_DIR, QID_FILE, Qid, ReqCtx, Server, Stat, WalkResult};
@@ -679,6 +680,85 @@ fn kbd_ok(o: &mut impl Write, boot: &Namespace, info: &BootInfo) -> Result<bool,
     Ok(r? == b"hi\n")
 }
 
+// sys-xhci.sys from the boot bundle, on QEMU's xHCI holding a full-speed
+// hub with a mouse on it, and a USB stick.
+fn xhci_ok(boot: &Namespace, info: &BootInfo) -> Result<bool, MtStatus> {
+    // SAFETY: the checks run before Phase 1 reclaims the bundle.
+    let b = Bundle::parse(unsafe { boot::bundle(info) }).map_err(|_| MTOS_ERR_BAD_FORMAT)?;
+    let e = b.find("sys-xhci.sys").ok_or(MTOS_ERR_NOT_FOUND)?;
+    let id = mtoskrnl_drv::load(e.data, b"", &[])?;
+    let r = boot.child(ClientId(18), MTOS_NS_COPY).and_then(|mut n| usb_use(&mut n));
+    mtoskrnl_drv::unload(id, true)?;
+    r
+}
+
+// The class of the first interface in desc: a device descriptor, then its
+// configuration's.
+fn iface_class(desc: &[u8]) -> Option<u8> {
+    let mut at = 18;
+    while at + 1 < desc.len() && desc[at] >= 2 {
+        if desc[at + 1] == 4 {
+            return desc.get(at + 5).copied();
+        }
+        at += desc[at] as usize;
+    }
+    None
+}
+
+// The hub is listed; the mouse's interrupt endpoint has nothing to say;
+// the stick's device descriptor reads again through ep0, and it answers a
+// SCSI INQUIRY over its bulk endpoints (Bulk-Only Transport).
+fn usb_use(n: &mut Namespace) -> Result<bool, MtStatus> {
+    let (s, _) = n.walk("\\srv\\usb0")?;
+    let r = syscall::mount(n, s, "\\usb", MTOS_BIND_REPLACE, b"");
+    n.clunk(s)?;
+    r?;
+    let (mut hub, mut mouse, mut stick) = (false, None, None);
+    for d in names(&read_file(n, "\\usb")?)? {
+        let desc = read_file(n, &format!("\\usb\\{d}\\desc"))?;
+        hub |= desc.get(4) == Some(&9);
+        match iface_class(&desc) {
+            Some(3) => mouse = Some(d),
+            Some(8) => stick = Some((d, desc)),
+            _ => {}
+        }
+    }
+    let (Some(m), Some((s, desc))) = (mouse, stick) else {
+        return Ok(false);
+    };
+    let ep = |n: &mut Namespace, d: &str, dir: &str| -> Result<String, MtStatus> {
+        let e = names(&read_file(n, &format!("\\usb\\{d}"))?)?;
+        let e = e.into_iter().find(|e| e.starts_with("ep") && e != "ep0" && e.ends_with(dir));
+        Ok(format!("\\usb\\{d}\\{}", e.ok_or(MTOS_ERR_NOT_FOUND)?))
+    };
+    let intr = ep(n, &m, "in")?;
+    let quiet = read_file(n, &intr) == Err(MTOS_ERR_TIMEOUT);
+
+    let (f, _) = n.walk(&format!("\\usb\\{s}\\ep0"))?;
+    let r = n.open(f, ORDWR).and_then(|_| n.write(f, 0, &[0x80, 6, 0, 1, 0, 0, 18, 0])).and_then(|_| n.read(f, 0, 64));
+    n.clunk(f)?;
+    let ep0 = r? == desc[..18];
+
+    let mut cbw = [0u8; 31];
+    cbw[..4].copy_from_slice(b"USBC");
+    cbw[4] = 7;
+    cbw[8] = 36;
+    cbw[12] = 0x80;
+    cbw[14] = 6;
+    cbw[15..21].copy_from_slice(&[0x12, 0, 0, 0, 36, 0]);
+    let out = ep(n, &s, "out")?;
+    let (f, _) = n.walk(&out)?;
+    let r = n.open(f, base_proto::OWRITE).and_then(|_| n.write(f, 0, &cbw));
+    n.clunk(f)?;
+    r?;
+    let bulk_in = ep(n, &s, "in")?;
+    let inquiry = read_file(n, &bulk_in)?;
+    let csw = read_file(n, &bulk_in)?;
+    let inquired = inquiry.len() == 36 && &inquiry[8..12] == b"QEMU";
+    let passed = csw.len() == 13 && &csw[..4] == b"USBS" && csw[12] == 0;
+    Ok(hub && quiet && ep0 && inquired && passed)
+}
+
 fn proc_ok(boot: &Namespace) -> Result<bool, MtStatus> {
     let child = spawn_test(boot.child(ClientId(11), MTOS_NS_COPY)?, &["test", "spin"])?;
     let mut n = boot.child(ClientId(12), MTOS_NS_COPY)?;
@@ -803,6 +883,14 @@ pub fn run(o: &mut impl Write, boot: &Namespace, info: &BootInfo) {
         }
         r => {
             let _ = writeln!(o, "drv: ps2kbd {r:?}");
+        }
+    }
+    match xhci_ok(boot, info) {
+        Ok(true) => {
+            let _ = writeln!(o, "drv: xhci ok");
+        }
+        r => {
+            let _ = writeln!(o, "drv: xhci {r:?}");
         }
     }
 }
