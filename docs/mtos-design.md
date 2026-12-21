@@ -701,7 +701,7 @@ _Noreturn void MtAbort(MtStatus code, MtStr reason);
 #endif
 ```
 
-*Note:* `MtExitProcess` is a `mtdll-rt` wrapper running `DT_FINI_ARRAY` in reverse order before issuing the raw kernel exit trap (**28A**). `MtQueryTime` accepts `NULL` for either out-pointer. `MtStat` / `MtGetCwd` return `MTOS_ERR_BUFFER_TOO_SMALL` and write the required byte length to `*out_len` when `out` is too small.
+*Note:* `MtGetRandom` answers `MTOS_ERR_UNSUPPORTED` on a machine with no entropy source the kernel drives (aarch64 without `RNDR`, such as the Pi's Cortex-A72). `MtExitProcess` is a `mtdll-rt` wrapper running `DT_FINI_ARRAY` in reverse order before issuing the raw kernel exit trap (**28A**). `MtQueryTime` accepts `NULL` for either out-pointer. `MtStat` / `MtGetCwd` return `MTOS_ERR_BUFFER_TOO_SMALL` and write the required byte length to `*out_len` when `out` is too small.
 
 ### 10.2 `LdrInitializeThunk` Startup Sequence (`mtdll/ldr`)
 
@@ -764,7 +764,7 @@ After kernel Phase 1 hands off to `C:\MTOS\Programs\sm.exe`:
 3. Loads non-boot `sys-*.sys` drivers (such as `sys-ps2kbd.sys` on `amd64`, **22B**) by opening their read-only `MtFid` and calling `MtLoadDriver(sys_fid, cfg, ports, &mut id)` (`ports`: the little-endian `u16` I/O ports from the entry's `ports = [...]`, e.g. `0x60`/`0x64`). If `sys-ps2kbd.sys` returns `MTOS_ERR_NOT_FOUND`/`MTOS_ERR_UNSUPPORTED` on headless hardware, log and continue.
 4. Spawns Ring 3 `udrv-*.exe` drivers (M2+) with `MTOS_NS_CLEAN` namespaces and tight `cap_mask` (only `MTOS_CAP_HW_ACCESS` when explicitly required, **16A** / **32A**).
 5. Mounts secondary volumes (`D:\`, `E:\`) from `\cfg\mounts` and restarts crashed Ring 3 servers.
-6. Launches `C:\MTOS\Programs\cmd.exe` and waits via `MtWaitProcess`.
+6. Prints `sm: starting C:\MTOS\Programs\cmd.exe`, launches it and waits via `MtWaitProcess`.
 
 ### 11.2 `cmd.exe` & M1 Utilities (`usr/cmd`)
 

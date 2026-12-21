@@ -14,7 +14,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use base_abi::{MTOS_CAP_ALL, MTOS_ERR_NOT_FOUND, MTOS_NS_COPY, MtStatus};
+use base_abi::{MTOS_CAP_ALL, MTOS_ERR_NOT_FOUND, MTOS_ERR_UNSUPPORTED, MTOS_NS_COPY, MtStatus};
 use sdk_std::{ORDWR, OREAD, Process, QID_FILE, println};
 
 sdk_std::exe!(main);
@@ -78,7 +78,11 @@ fn run(args: &[&str]) -> Result<(), String> {
     check("heap", v.iter().sum::<u32>() == 499_500)?;
     let (mono, _) = sdk_std::time().map_err(e("time"))?;
     check("time", mono > 0)?;
+    // A CPU without an entropy source (a Cortex-A72 has no RNDR) says so.
     let mut r = [0u8; 16];
-    sdk_std::random(&mut r).map_err(e("random"))?;
+    match sdk_std::random(&mut r) {
+        Ok(_) | Err(MTOS_ERR_UNSUPPORTED) => {}
+        Err(x) => return Err(e("random")(x)),
+    }
     Ok(())
 }

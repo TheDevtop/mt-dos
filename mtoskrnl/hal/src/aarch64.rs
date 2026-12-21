@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
-use base_abi::{MTOS_ERR_NOT_FOUND, MTOS_ERR_UNSUPPORTED, MtStatus};
+use base_abi::{MTOS_ERR_INVALID_ARG, MTOS_ERR_NOT_FOUND, MTOS_ERR_UNSUPPORTED, MtStatus};
 use base_bootabi::{BootInfo, EarlyUartKind, MMIO_BASE};
 use mtoskrnl_hal_core::{DmaConstraints, DtDevice, EarlyConsole, HalPlatform, PhysAddr, VirtAddr, set_platform};
 use mtoskrnl_hal_cpu_aarch64::{self as cpu, Psci, paging};
@@ -27,9 +27,18 @@ static GICC: AtomicU64 = AtomicU64::new(0);
 static DTB: AtomicU64 = AtomicU64::new(0);
 // The PSCI conduit: 0 none, 1 smc, 2 hvc.
 static PSCI: AtomicU8 = AtomicU8::new(0);
+// QEMU virt's ECAM PCI host, from the device tree: physical address (0:
+// none), size and first bus.
+static ECAM: AtomicU64 = AtomicU64::new(0);
+static ECAM_LEN: AtomicU64 = AtomicU64::new(0);
+static ECAM_BUS: AtomicU8 = AtomicU8::new(0);
+// The buses of it mapped: 1 MiB of config space each, and QEMU puts its
+// devices on bus 0.
+const ECAM_BUSES: u64 = 16;
 // Written once each, with interrupts off: by init, then init_platform.
 static mut RPI_CFG: Option<rpi::Config> = None;
 static mut RPI: Option<Rpi> = None;
+static mut VIRT: Option<Virt> = None;
 static mut PLATFORM: Option<&'static dyn HalPlatform> = None;
 
 static mut UART: Option<Console> = None;
@@ -60,20 +69,65 @@ fn psci() -> Option<Psci> {
     }
 }
 
-// QEMU virt: coherent DMA anywhere, no PCI host driven yet.
-struct Virt;
+// QEMU virt: coherent DMA anywhere, and PCI through the ECAM host the
+// firmware has already enumerated: buses from first on, mapped at ecam (0:
+// no host).
+struct Virt {
+    ecam: usize,
+    first: u8,
+    buses: usize,
+}
+
+impl Virt {
+    // The config register for bus:dev.func at offset; None for a bus not
+    // mapped, where no function answers.
+    fn cfg_reg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8) -> Result<Option<usize>, MtStatus> {
+        if self.ecam == 0 {
+            return Err(MTOS_ERR_UNSUPPORTED);
+        }
+        if dev >= 32 || func >= 8 || !matches!(width, 1 | 2 | 4) || offset % width != 0 {
+            return Err(MTOS_ERR_INVALID_ARG);
+        }
+        let Some(b) = bus.checked_sub(self.first).map(|b| b as usize).filter(|b| *b < self.buses) else {
+            return Ok(None);
+        };
+        Ok(Some(self.ecam + (b << 20 | (dev as usize) << 15 | (func as usize) << 12 | offset as usize)))
+    }
+}
 
 impl HalPlatform for Virt {
     fn dma_constraints(&self) -> DmaConstraints {
         DmaConstraints { max_phys: u64::MAX, coherent: true }
     }
 
-    fn pci_read_cfg(&self, _bus: u8, _dev: u8, _func: u8, _offset: u8, _width: u8) -> Result<u32, MtStatus> {
-        Err(MTOS_ERR_UNSUPPORTED)
+    fn pci_read_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8) -> Result<u32, MtStatus> {
+        let Some(r) = self.cfg_reg(bus, dev, func, offset, width)? else {
+            return Ok(u32::MAX >> (32 - 8 * width as u32));
+        };
+        // SAFETY: r is a config register in the mapped ECAM window, aligned
+        // to width.
+        Ok(unsafe {
+            match width {
+                1 => (r as *const u8).read_volatile() as u32,
+                2 => (r as *const u16).read_volatile() as u32,
+                _ => (r as *const u32).read_volatile(),
+            }
+        })
     }
 
-    unsafe fn pci_write_cfg(&self, _bus: u8, _dev: u8, _func: u8, _offset: u8, _width: u8, _val: u32) -> Result<(), MtStatus> {
-        Err(MTOS_ERR_UNSUPPORTED)
+    unsafe fn pci_write_cfg(&self, bus: u8, dev: u8, func: u8, offset: u8, width: u8, val: u32) -> Result<(), MtStatus> {
+        let Some(r) = self.cfg_reg(bus, dev, func, offset, width)? else {
+            return Ok(());
+        };
+        // SAFETY: as pci_read_cfg; the caller is entitled to the function.
+        unsafe {
+            match width {
+                1 => (r as *mut u8).write_volatile(val as u8),
+                2 => (r as *mut u16).write_volatile(val as u16),
+                _ => (r as *mut u32).write_volatile(val),
+            }
+        }
+        Ok(())
     }
 
     fn power_off(&self) -> ! {
@@ -90,8 +144,6 @@ impl HalPlatform for Virt {
         halt()
     }
 }
-
-static VIRT: Virt = Virt;
 
 fn halt() -> ! {
     loop {
@@ -121,6 +173,11 @@ pub unsafe fn init(info: &BootInfo, o: &mut dyn Write) -> Result<(), MtStatus> {
         None => 0,
     };
     PSCI.store(conduit, Ordering::Relaxed);
+    if let Some((pa, len, first)) = mtoskrnl_hal_fw_dt::ecam(&t) {
+        ECAM.store(pa, Ordering::Relaxed);
+        ECAM_LEN.store(len, Ordering::Relaxed);
+        ECAM_BUS.store(first, Ordering::Relaxed);
+    }
     // SAFETY: once, before anything reads RPI_CFG (caller).
     unsafe { *(&raw mut RPI_CFG) = rpi::probe(&t) };
     let _ = writeln!(o, "dt: gic {d:#x} {c:#x}");
@@ -148,7 +205,7 @@ pub unsafe fn init_interrupts(map: &mut dyn FnMut(PhysAddr, usize) -> Result<Vir
 /// Brings up the board init found and registers it as the platform: on a
 /// Raspberry Pi, maps its mailbox and PCIe registers through map, takes the
 /// mailbox buffer from dma(len, max_phys) and has the firmware reload the
-/// VL805 USB controller.
+/// VL805 USB controller; on QEMU virt, maps the ECAM PCI host's first buses.
 ///
 /// # Safety
 /// Once, after init_timer; map must map device memory, and dma return DMA
@@ -169,7 +226,15 @@ pub unsafe fn init_platform(
                 let _ = writeln!(o, "rpi: pcie link {}, vl805 {vl805:?}", if up { "up" } else { "down" });
                 (*(&raw mut RPI)).insert(r)
             }
-            None => &VIRT,
+            None => {
+                let (pa, first) = (ECAM.load(Ordering::Relaxed), ECAM_BUS.load(Ordering::Relaxed));
+                let buses = (ECAM_LEN.load(Ordering::Relaxed) >> 20).min(ECAM_BUSES) as usize;
+                let ecam = if pa != 0 && buses > 0 { map(PhysAddr(pa), buses << 20)?.0 } else { 0 };
+                if ecam != 0 {
+                    let _ = writeln!(o, "virt: pci ecam {pa:#x}, {buses} buses");
+                }
+                (*(&raw mut VIRT)).insert(Virt { ecam, first, buses })
+            }
         };
         set_platform((*(&raw mut PLATFORM)).insert(p));
     }

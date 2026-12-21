@@ -59,6 +59,7 @@ fn main() -> i32 {
     }
 
     let stdio = [sdk_std::stdin(), sdk_std::stdout(), sdk_std::stderr()];
+    println!("sm: starting {CMD}");
     let r = sdk_std::open(CMD, OREAD)
         .and_then(|exe| Process::spawn(&exe, &[CMD], stdio, MTOS_NS_COPY, MTOS_CAP_ALL))
         .and_then(|p| p.wait());

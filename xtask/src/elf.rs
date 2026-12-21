@@ -1,6 +1,7 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! check-elf: the amd64 images `build` leaves in target/, against
+//! check-elf: the images `build` leaves in target/, for both
+//! architectures (check-aarch64 builds the aarch64 ones), against
 //! mtos-design.md §7. base_rtl::elf64 does what the loaders do (W^X,
 //! segments sharing no page, non-exec PT_GNU_STACK, DT_RELA only, the
 //! exact MtOS note); this adds each kind's linking rules.
@@ -9,28 +10,37 @@ use std::fs;
 use std::path::Path;
 
 use base_abi::{MT_KIND_DLL, MT_KIND_EXE, MT_KIND_KRNL, MT_KIND_SYS};
-use base_rtl::elf64::{self, DT_INIT_ARRAY, DT_NEEDED, DT_STRTAB, EM_X86_64, Elf64, PT_GNU_STACK, PT_LOAD, PT_TLS};
+use base_rtl::elf64::{self, DT_INIT_ARRAY, DT_NEEDED, DT_STRTAB, Elf64, PT_GNU_STACK, PT_LOAD, PT_TLS};
 
-use crate::image::{PROGRAMS, SYS_DRIVERS};
+use crate::image::{AARCH64, AMD64, PROGRAMS, driver_lib};
 
 const SHT_DYNSYM: u32 = 11;
 
 pub fn check(root: &Path) -> Vec<String> {
-    let t = root.join("target/amd64-unknown-mtos/debug");
-    let d = root.join("drv/target/amd64-unknown-mtos/debug");
-    let mut imgs = vec![(t.join("mtoskrnl"), MT_KIND_KRNL), (root.join("target/mtos-amd64/mtos.dll"), MT_KIND_DLL)];
-    for s in SYS_DRIVERS {
-        imgs.push((d.join(format!("lib{}.so", s.replace('-', "_"))), MT_KIND_SYS));
+    let mut errs = Vec::new();
+    for arch in [&AMD64, &AARCH64] {
+        let a = arch.name;
+        let t = root.join(format!("target/{a}-unknown-mtos/debug"));
+        let d = root.join(format!("drv/target/{a}-unknown-mtos/debug"));
+        let mut imgs = vec![(t.join("mtoskrnl"), MT_KIND_KRNL), (root.join(format!("target/mtos-{a}/mtos.dll")), MT_KIND_DLL)];
+        for (p, _) in arch.drivers {
+            imgs.push((d.join(driver_lib(p)), MT_KIND_SYS));
+        }
+        for (_, bin) in PROGRAMS {
+            imgs.push((t.join(bin), MT_KIND_EXE));
+        }
+        for (p, k) in imgs {
+            if let Err(e) = check_one(&p, arch.machine, k) {
+                errs.push(format!("{}: {e}", p.display()));
+            }
+        }
     }
-    for (_, bin) in PROGRAMS {
-        imgs.push((t.join(bin), MT_KIND_EXE));
-    }
-    imgs.iter().filter_map(|(p, k)| check_one(p, *k).err().map(|e| format!("{}: {e}", p.display()))).collect()
+    errs
 }
 
-fn check_one(path: &Path, kind: u32) -> Result<(), String> {
+fn check_one(path: &Path, machine: u16, kind: u32) -> Result<(), String> {
     let b = fs::read(path).map_err(|e| e.to_string())?;
-    let elf = elf64::parse(&b, EM_X86_64, kind).map_err(|e| format!("not a valid image: error {e}"))?;
+    let elf = elf64::parse(&b, machine, kind).map_err(|e| format!("not a valid image: error {e}"))?;
     if !elf.segments().any(|p| p.p_type == PT_GNU_STACK) {
         return Err(String::from("no PT_GNU_STACK"));
     }

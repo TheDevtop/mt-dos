@@ -36,6 +36,15 @@ pub fn reg(t: &Fdt, n: &Node) -> Option<(u64, u64)> {
     Some((t.translate(n, a)?, size))
 }
 
+/// The generic ECAM PCI host (QEMU virt's): its config space, physical
+/// address and size, and the bus at its start.
+pub fn ecam(t: &Fdt) -> Option<(u64, u64, u8)> {
+    let n = t.find_compatible("pci-host-ecam-generic")?;
+    let (pa, len) = reg(t, &n)?;
+    let first = n.prop("bus-range").filter(|b| b.len() >= 4).map_or(0, |b| b[3]);
+    Some((pa, len, first))
+}
+
 /// The early console UART: /chosen stdout-path if it names a UART we can
 /// drive, else the first PL011 or Mini UART in the tree.
 pub fn early_uart(t: &Fdt) -> Option<(EarlyUartKind, u64)> {
@@ -153,6 +162,7 @@ mod tests {
         assert!(t.find_compatible("virtio,mmio").is_some());
         assert_eq!(gic(&t), Some((0x0800_0000, 0x0801_0000)));
         assert_eq!(psci(&t), Some("hvc"));
+        assert_eq!(ecam(&t), Some((0x40_1000_0000, 0x1000_0000, 0)));
         let d = devices(&t);
         let uart = d.iter().find(|d| d.path == "/pl011@9000000").unwrap();
         assert_eq!(uart.compatible, ["arm,pl011", "arm,primecell"]);
@@ -174,6 +184,7 @@ mod tests {
         assert_eq!(early_uart(&t), Some((EarlyUartKind::MiniUart, 0xfe21_5040)));
         assert_eq!(gic(&t), Some((0xff84_1000, 0xff84_2000)));
         assert_eq!(psci(&t), None);
+        assert_eq!(ecam(&t), None);
         let pcie = t.find_compatible("brcm,bcm2711-pcie").unwrap();
         assert_eq!(reg(&t, &pcie), Some((0xfd50_0000, 0x9310)));
         // Translated through /emmc2bus, the GIC named by the root's

@@ -257,7 +257,7 @@ fn open(ns: &mut Namespace, path: &str, mode: u8) -> Result<MtFid, String> {
 
 // Phase 1 after the servers: the boot drivers, C:\, mtos.dll, \lib\ and
 // sm.exe, whose exit code it returns. An error names the step.
-fn phase1(mut ns: Namespace, info: &BootInfo, map: &[BootMemoryRegion]) -> Result<i32, String> {
+fn phase1(o: &mut impl Write, mut ns: Namespace, info: &BootInfo, map: &[BootMemoryRegion]) -> Result<i32, String> {
     // SAFETY: reclaimed below, once the drivers are loaded: they copy
     // their images.
     let b = Bundle::parse(unsafe { bundle(info) }).map_err(|e| format!("boot.bnd: {e:?}"))?;
@@ -270,6 +270,7 @@ fn phase1(mut ns: Namespace, info: &BootInfo, map: &[BootMemoryRegion]) -> Resul
     }
     let fat = mtoskrnl_sv_srv::lookup(FAT).ok_or_else(|| fail("\\srv\\fat0")(MTOS_ERR_NOT_FOUND))?;
     ns.mount(fat, "C:\\", MTOS_BIND_REPLACE, b"").map_err(fail("C:\\"))?;
+    let _ = writeln!(o, "boot: C:\\ mounted");
     let dll = open(&mut ns, MTDLL, OREAD)?;
     let r = ps::read_all(&ns, dll).and_then(|d| ps::load_mtdll(&d));
     let _ = ns.clunk(dll);
@@ -375,7 +376,7 @@ pub fn run(info: &'static BootInfo) {
         let _ = writeln!(o, "sv: no poller");
     }
     check::run(&mut o, &boot, info);
-    let _ = match phase1(boot, info, map) {
+    let _ = match phase1(&mut o, boot, info, map) {
         Ok(code) => writeln!(o, "boot: {SM} exited {code}"),
         Err(e) => writeln!(o, "boot: {e}"),
     };

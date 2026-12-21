@@ -11,7 +11,9 @@ console in `static mut`s and draws on the GOP framebuffer.
 - `src/fb.rs`: pixel writes to the framebuffer.
 - `src/amd64.rs`, `src/aarch64.rs`: the console UART's statics, written
   once from `early`; firmware tables through the HHDM, and forwarding to
-  the CPU crate's `init`, interrupt controller and timer.
+  the CPU crate's `init`, interrupt controller and timer. `src/aarch64.rs`
+  also: the `RPI`/`VIRT` platform statics, written once by
+  `init_platform`, and QEMU virt's ECAM config space.
 
 ## Invariants
 
@@ -31,3 +33,8 @@ console in `static mut`s and draws on the GOP framebuffer.
   writes.
 - **Interrupt controllers:** mapped through the caller's `map` once and
   kept for good; the CPU crate owns every access afterwards.
+- **QEMU virt ECAM:** the first buses of the DT's `pci-host-ecam-generic`
+  window (at most 16, 1 MiB each) are mapped through the caller's `map`
+  once and kept; a config access is checked to land inside them (bus in
+  range, device below 32, function below 8, offset below 256 and aligned
+  to its width) before it is made, and buses past them read as absent.

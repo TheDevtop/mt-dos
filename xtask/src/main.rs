@@ -209,13 +209,16 @@ fn main() -> ExitCode {
             errs
         }
         "font" => font::run(&root).err().into_iter().collect(),
-        "build" => image::build(&root).err().into_iter().collect(),
+        "build" => {
+            let arch = if args.get(1).is_some_and(|a| a == "-a") { &image::AARCH64 } else { &image::AMD64 };
+            image::build(&root, arch).err().into_iter().collect()
+        }
         "test-qemu" => image::test_qemu(&root, args.get(1).is_some_and(|a| a == "-a")).err().into_iter().collect(),
         "run" => image::run_qemu(&root).err().into_iter().collect(),
         "check-aarch64" => image::check_aarch64(&root).err().into_iter().collect(),
         "check-elf" => elf::check(&root),
         _ => {
-            eprintln!("usage: cargo xtask check-deps|check-safety|check-elf|check-aarch64|build|run|test-qemu [-a]|font");
+            eprintln!("usage: cargo xtask check-deps|check-safety|check-elf|check-aarch64|build [-a]|run|test-qemu [-a]|font");
             return ExitCode::from(2);
         }
     };
